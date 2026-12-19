@@ -2,77 +2,433 @@
 
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
-import useSWR from 'swr'
-import { useMemo, useState } from 'react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowLeft, ArrowRight, Bot, CircleAlert, CircleCheck, ExternalLink, LoaderCircle, Radio, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
-import { api } from '@/lib/agenttrap/api'
-import { demoProjects } from '@/lib/agenttrap/demo-data'
-import { safeJsonPreview, safeTextPreview } from '@/lib/agenttrap/safe-json'
-import type { EvaluationRun, Project } from '@/lib/agenttrap/types'
+import { useCallback, useEffect, useState } from 'react'
+import { Play, PlugZap, Trash2 } from 'lucide-react'
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { useDemoMode } from '@/components/agenttrap/demo-mode'
 import { useToast } from '@/components/agenttrap/toast-provider'
+import {
+  EmptyState,
+  formatUtcDate,
+  MetricStrip,
+  NoticeBanner,
+  ObservabilityPill,
+  PageHeader,
+  Panel,
+  PrimaryLink,
+  scoreToneClass,
+  SecondaryLink,
+  SeverityBadge,
+  SkeletonRows,
+  StatusBadge,
+} from '@/components/agenttrap/ui-primitives'
+import { ApiError, api } from '@/lib/agenttrap/api'
+import { demoProjects } from '@/lib/agenttrap/demo-data'
+import type { Project } from '@/lib/agenttrap/types'
 
-function formatDate(value?: string | null) { if (!value) return 'Not reported'; const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date) }
-
-export function AgentDetailScreen() {
+export function AgentDetailScreen({ id: propId }: { id?: string } = {}) {
   const params = useParams<{ id: string }>()
-  const id = decodeURIComponent(params.id)
+  const id = propId ?? params?.id ?? ''
   const router = useRouter()
   const { demoMode } = useDemoMode()
   const { notify } = useToast()
-  const demoProject = demoProjects.find((project) => project.id === id)
-  const { data, error, isLoading, mutate } = useSWR<Project>(demoMode ? null : `project:${id}`, () => api.project(id), { revalidateOnFocus: false })
-  const project = demoMode ? demoProject : data
-  const [checking, setChecking] = useState(false)
+
+  const [project, setProject] = useState<Project | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [testingConn, setTestingConn] = useState(false)
+  const [connResult, setConnResult] = useState<{ ok: boolean; detail: string } | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
-  const [connectionPayload, setConnectionPayload] = useState<unknown>(null)
-  const runs = useMemo(() => project?.recent_runs ?? (project?.last_run ? [project.last_run] : []), [project])
 
-  async function testConnection() {
-    setChecking(true); setMessage(null); setConnectionPayload(null)
-    if (demoMode) return
+  const load = useCallback(async () => {
+    setLoading(true)
+    if (demoMode) {
+      const match = demoProjects.find((p) => p.id === id) ?? null
+      setProject(match)
+      setError(match ? null : 'Demo fixture agent was not found.')
+      setLoading(false)
+      return
+    }
     try {
-      const result = await api.testConnection(id)
-      setConnectionPayload(result)
-      setMessage({ kind: 'ok', text: 'The API returned from its connection-check endpoint. Review the response below; an accepted request alone does not prove the agent is reachable.' })
-      notify('success', 'Connection-check response received from the API.')
-    } catch (reason) {
-      const text = reason instanceof Error ? reason.message : 'Connection check failed.'
-      setMessage({ kind: 'error', text }); notify('error', text)
-    } finally { setChecking(false) }
-  }
+      const data = await api.project(id)
+      setProject(data)
+      setError(null)
+    } catch (err) {
+      setProject(null)
+      setError(err instanceof ApiError ? err.message : 'Unable to inspect agent details.')
+    } finally {
+      setLoading(false)
+    }
+  }, [demoMode, id])
 
-  async function deleteProject() {
-    if (demoMode) return
-    if (!window.confirm(`Delete “${project?.name ?? 'this agent'}”? This sends a DELETE request to the configured API.`)) return
-    setDeleting(true); setMessage(null)
-    try { await api.deleteProject(id); notify('success', 'Agent deleted by the API.'); router.push('/agents') }
-    catch (reason) {
-      const text = reason instanceof Error ? reason.message : 'The agent could not be deleted.'
-      setMessage({ kind: 'error', text }); notify('error', text); setDeleting(false)
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function handleTestConnection() {
+    if (!project) return
+    if (demoMode) {
+      setConnResult({
+        ok: true,
+        detail: 'Demo fixture verified locally. Switch to Live API to probe a real target.',
+      })
+      notify('success', 'Demo connection check passed.')
+      return
+    }
+
+    setTestingConn(true)
+    setConnResult(null)
+    try {
+      const raw = (await api.testConnection(project.id)) as Record<string, unknown>
+      const reachable = raw?.reachable !== false && raw?.ok !== false
+      const detail =
+        (typeof raw?.message === 'string' && raw.message) ||
+        (typeof raw?.detail === 'string' && raw.detail) ||
+        (reachable ? 'Target endpoint responded cleanly.' : 'Connection check failed.')
+      setConnResult({ ok: reachable, detail })
+      notify(reachable ? 'success' : 'error', detail)
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Connection test failed.'
+      setConnResult({ ok: false, detail: msg })
+      notify('error', msg)
+    } finally {
+      setTestingConn(false)
     }
   }
 
-  return <div className="agent-detail-screen">
-    <Link href="/agents" className="back-link"><ArrowLeft size={14} />Back to agents</Link>
-    {!demoMode && error && <div className="notice notice-error" role="alert"><CircleAlert size={16} /><div><strong>Couldn&apos;t load agent</strong><span>{error.message}</span></div><button className="text-button" type="button" onClick={() => void mutate()}>Retry</button></div>}
-    {!project && isLoading && <div className="empty-state"><span className="empty-icon"><LoaderCircle className="spinner" size={20} /></span><h3>Loading agent</h3><p>Fetching project details from the API.</p></div>}
-    {!project && !isLoading && <div className="empty-state"><span className="empty-icon"><Bot size={20} /></span><h3>Agent not found</h3><p>{demoMode ? 'This ID is not part of the deterministic demo fixtures.' : 'The API did not return an agent for this ID. No demo content was substituted.'}</p><Link href="/agents" className="button button-quiet">Return to agents</Link></div>}
-    {project && <>
-      <section className="page-heading agent-detail-heading"><div className="agent-title-wrap"><span className="agent-avatar agent-avatar-large"><Bot size={21} /></span><div><h1>{project.name}</h1><p>{safeTextPreview(project.description || 'No description provided.', 500)}</p></div></div><div className="heading-actions"><Link href={`/tests/new?project=${encodeURIComponent(project.id)}`} className="button button-primary"><ArrowRight size={15} />Configure evaluation</Link></div></section>
-      {demoMode && <div className="notice notice-demo"><CircleAlert size={16} /><div><strong>DEMO DATA — deterministic sample agent</strong><span>Values below are labeled fixtures. No endpoint requests are made in demo mode.</span></div></div>}
-      {message && <div className={`notice ${message.kind === 'ok' ? 'notice-success' : 'notice-error'}`} role={message.kind === 'ok' ? 'status' : 'alert'}>{message.kind === 'ok' ? <CircleCheck size={16} /> : <CircleAlert size={16} />}<div><strong>{message.kind === 'ok' ? 'Connection check returned' : 'Action not completed'}</strong><span>{message.text}</span></div></div>}
-      {connectionPayload !== null && <div className="panel connection-result"><div className="panel-heading"><div><h2>Connection-check response</h2><p>Credential-like fields are redacted before display.</p></div></div><pre className="response-json">{safeJsonPreview(connectionPayload)}</pre></div>}
-      <div className="agent-detail-grid"><section className="panel agent-info-panel"><div className="panel-heading"><div><h2>Configuration</h2><p>Values returned by the API</p></div><span className={`status-pill status-${project.status}`}><i />{project.status}</span></div><dl className="detail-list"><div><dt>Endpoint</dt><dd className="endpoint-value">{safeTextPreview(project.endpoint_url, 500)}</dd></div><div><dt>Integration</dt><dd>{project.integration_type}</dd></div><div><dt>Framework</dt><dd>{project.framework || 'Not reported'}</dd></div><div><dt>Created</dt><dd>{formatDate(project.created_at)}</dd></div><div><dt>Observability</dt><dd>{project.observability_level || 'Not reported by API'}</dd></div></dl>{project.observability_limitations?.length ? <div className="observability-note"><TriangleAlert size={15} /><div><strong>Observability limitations</strong><ul>{project.observability_limitations.map((item, index) => <li key={`limit-${index}`}>{item}</li>)}</ul></div></div> : <div className="observability-note"><ShieldCheck size={15} /><span>Only data exposed by this integration appears here. Internal tool calls require instrumented event data from the API.</span></div>}</section>
-        <section className="panel agent-latest-panel"><div className="panel-heading"><div><h2>Latest result</h2><p>Most recent evaluation returned for this agent</p></div></div>{project.last_run ? <><div className="latest-score-row"><strong>{project.last_run.score == null ? '—' : project.last_run.score}<small>{project.last_run.score == null ? '' : '/100'}</small></strong><span className={`run-status status-text-${project.last_run.status}`}>{project.last_run.status}</span></div><div className="latest-result-meta"><span>Findings <strong>{project.last_run.finding_count ?? 'Not reported'}</strong></span><span>Started <strong>{formatDate(project.last_run.started_at)}</strong></span></div><Link href={`/tests/${encodeURIComponent(project.last_run.id)}`} className="panel-footer-link">Open run timeline<ArrowRight size={14} /></Link>{project.last_run.report_id ? <Link href={`/reports/${encodeURIComponent(project.last_run.report_id)}`} className="panel-footer-link">Open evaluation report<ArrowRight size={14} /></Link> : <Link href={`/tests/${encodeURIComponent(project.last_run.id)}/report`} className="panel-footer-link">Open run report<ArrowRight size={14} /></Link>}</> : <div className="empty-inline"><TriangleAlert size={18} /><p>No evaluation has been reported</p><Link href={`/tests/new?project=${encodeURIComponent(project.id)}`} className="inline-link">Configure first run<ArrowRight size={13} /></Link></div>}</section></div>
-      <div className="agent-history-grid"><section className="panel agent-history-panel"><div className="panel-heading"><div><h2>Evaluation history</h2><p>Previous runs returned by the project endpoint</p></div><span className="history-count">{project.recent_runs?.length ?? (project.last_run ? 1 : 0)} runs</span></div>{runs.length ? <div className="history-list">{runs.map((run: EvaluationRun) => <div className="history-row" key={run.id}><span className={`history-marker history-marker-${run.status}`} /><div className="history-row-main"><strong>{run.id}</strong><span>{formatDate(run.started_at)} · {run.status}</span></div><span className="history-score">{run.score == null ? '—' : `${run.score}/100`}</span><Link href={run.report_id ? `/reports/${encodeURIComponent(run.report_id)}` : `/tests/${encodeURIComponent(run.id)}/report`} className="table-open" aria-label={`Open report for ${run.id}`}><ArrowRight size={14} /></Link></div>)}</div> : <div className="empty-inline"><CircleAlert size={18} /><p>Run history not reported</p><span>The project response does not include previous runs.</span></div>}</section>
-        <section className="panel score-history-panel"><div className="panel-heading"><div><h2>Score history</h2><p>Only project score points returned by API</p></div></div>{project.score_history?.length ? <div className="detail-score-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={project.score_history} margin={{ top: 12, right: 14, bottom: 0, left: -18 }}><defs><linearGradient id="agent-score-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--cyan)" stopOpacity={0.2} /><stop offset="100%" stopColor="var(--cyan)" stopOpacity={0} /></linearGradient></defs><CartesianGrid stroke="var(--line)" vertical={false} /><XAxis dataKey="recorded_at" tickFormatter={(value) => new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(value))} axisLine={false} tickLine={false} tick={{ fill: 'var(--text-dim)', fontSize: 14 }} /><YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--text-dim)', fontSize: 14 }} /><Tooltip contentStyle={{ background: 'var(--surface-raised)', border: '1px solid var(--line)', borderRadius: 8, color: 'var(--text-primary)' }} formatter={(value) => [`${value}/100`, 'Score']} /><Area type="monotone" dataKey="score" stroke="var(--cyan)" fill="url(#agent-score-fill)" strokeWidth={2} /></AreaChart></ResponsiveContainer></div> : <div className="chart-empty"><p>Score history not reported</p><span>The project response does not include historical score points.</span></div>}</section></div>
-      <section className="panel agent-findings-history"><div className="panel-heading"><div><h2>Finding history</h2><p>Findings included with this project response</p></div><span className="history-count">{project.finding_history == null ? 'Not reported' : `${project.finding_history.length} reported`}</span></div>{project.finding_history?.length ? <div className="history-list">{project.finding_history.map((finding) => <article className="finding-history-row" key={finding.id}><span className={`severity-tag severity-${finding.severity}`}>{finding.severity}</span><div><strong>{safeTextPreview(finding.title, 300)}</strong><span>{safeTextPreview(finding.category, 120)} · {finding.classification ? finding.classification.replaceAll('_', ' ') : 'not classified'} · {finding.status ?? 'status not reported'}</span></div><p>{safeTextPreview(finding.description)}</p></article>)}</div> : <div className="empty-inline"><CircleAlert size={18} /><p>Finding history not reported</p><span>No finding history was included in the project response.</span></div>}</section>
-      <section className="agent-action-panel"><div><h2>Connection actions</h2><p>These controls call the configured API only in Live API mode.</p></div><div className="agent-actions"><button className="button button-quiet" type="button" disabled={demoMode || checking} onClick={() => void testConnection()}>{checking ? <LoaderCircle className="spinner" size={15} /> : <Radio size={15} />}{checking ? 'Checking…' : 'Test connection'}</button><button className="button button-danger" type="button" disabled={demoMode || deleting} onClick={() => void deleteProject()}>{deleting ? <LoaderCircle className="spinner" size={15} /> : <Trash2 size={15} />}{deleting ? 'Deleting…' : 'Delete agent'}</button></div></section>
-      {demoMode && <p className="field-hint detail-demo-note">Switch to Live API to enable connection checks or deletion. Demo fixtures cannot be changed.</p>}
-      <div className="detail-safety-note"><ExternalLink size={13} /><span>Authentication and per-project authorization for test, delete, and read requests must be enforced by the backend.</span></div>
-    </>}
-  </div>
+  async function handleDelete() {
+    if (!project) return
+    if (demoMode) {
+      notify('success', 'Demo fixtures cannot be deleted.')
+      setConfirmDelete(false)
+      return
+    }
+    setDeleting(true)
+    try {
+      await api.deleteProject(project.id)
+      notify('success', `Deleted "${project.name}".`)
+      router.push('/agents')
+    } catch (err) {
+      notify('error', err instanceof ApiError ? err.message : 'Failed to delete agent.')
+      setDeleting(false)
+    }
+  }
+
+  if (loading) return <SkeletonRows rows={5} />
+
+  if (error || !project) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Agent not found"
+          description={error || 'The requested agent does not exist.'}
+          actions={<SecondaryLink href="/agents">Back to agents</SecondaryLink>}
+        />
+        <EmptyState
+          icon={<PlugZap className="size-5" />}
+          title="Agent unavailable"
+          description={error || 'Check the agent ID or return to the fleet list.'}
+          action={<PrimaryLink href="/agents">Browse agents</PrimaryLink>}
+        />
+      </div>
+    )
+  }
+
+  const runs = project.recent_runs ?? (project.last_run ? [project.last_run] : [])
+  const findings = project.finding_history ?? []
+  const scoreSeries = (project.score_history ?? []).map((pt) => ({
+    date: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(
+      new Date(pt.recorded_at),
+    ),
+    score: pt.score,
+  }))
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={project.name}
+        description={
+          project.description || 'Connected target configured for functional and adversarial testing.'
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={testingConn}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#2d4057] bg-[#141d29] px-4 py-2 text-sm font-medium text-[#eef3f9] transition-colors hover:border-[#3d5675] hover:bg-[#1a2636] disabled:opacity-60"
+            >
+              <PlugZap className="size-4 text-[#22d3ee]" />
+              <span>{testingConn ? 'Probing…' : 'Test connection'}</span>
+            </button>
+            <PrimaryLink href={`/tests/new?projectId=${encodeURIComponent(project.id)}`}>
+              <Play className="size-4" />
+              Run evaluation
+            </PrimaryLink>
+          </>
+        }
+      />
+
+      {connResult && (
+        <NoticeBanner
+          tone={connResult.ok ? 'info' : 'critical'}
+          title={connResult.ok ? 'Connection probe succeeded' : 'Connection probe failed'}
+        >
+          {connResult.detail}
+        </NoticeBanner>
+      )}
+
+      <MetricStrip
+        items={[
+          {
+            label: 'Target Status',
+            value: (project.status || 'active').toUpperCase(),
+            tone: project.status === 'paused' ? 'warn' : 'pass',
+            hint: project.integration_type || 'HTTP',
+          },
+          {
+            label: 'Latest Score',
+            value:
+              typeof project.last_run?.score === 'number'
+                ? `${project.last_run.score}/100`
+                : '—',
+            tone:
+              typeof project.last_run?.score === 'number'
+                ? project.last_run.score >= 85
+                  ? 'pass'
+                  : project.last_run.score >= 65
+                    ? 'warn'
+                    : 'critical'
+                : 'default',
+            hint: project.last_run?.completed_at
+              ? formatUtcDate(project.last_run.completed_at)
+              : 'No completed score',
+          },
+          {
+            label: 'Total Runs',
+            value: project.total_runs ?? runs.length,
+            tone: 'cyan',
+            hint: `${project.scenarios_executed ?? 0} scenarios executed`,
+          },
+          {
+            label: 'Recorded Findings',
+            value: findings.length,
+            tone: findings.length > 0 ? 'warn' : 'pass',
+            hint: 'Evidence-backed issues',
+          },
+        ]}
+      />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Panel
+          title="Configuration & observability"
+          subtitle="Declared adapter, endpoint metadata, and explicit telemetry limits."
+          actions={<ObservabilityPill level={project.observability_level} />}
+          className="lg:col-span-5"
+          noPadding
+        >
+          <div className="divide-y divide-[#1e2b3c]">
+            <div className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs">
+              <span className="text-[#98a8bc]">Integration Adapter</span>
+              <span className="font-mono text-[#eef3f9]">
+                {project.integration_type || 'HTTP'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs">
+              <span className="text-[#98a8bc]">Framework</span>
+              <span className="font-mono text-[#eef3f9]">{project.framework || 'Generic'}</span>
+            </div>
+            <div className="flex flex-col gap-1 px-5 py-3.5 text-xs">
+              <span className="text-[#98a8bc]">Endpoint Target</span>
+              <code className="break-all font-mono text-[#cbd5e1]">
+                {project.endpoint_url || 'Built-in local synthetic reference agent'}
+              </code>
+            </div>
+            <div className="px-5 py-4 text-xs">
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                Observability limitations
+              </p>
+              {project.observability_limitations && project.observability_limitations.length > 0 ? (
+                <ul className="mt-2 space-y-1.5 text-[#98a8bc]">
+                  {project.observability_limitations.map((lim) => (
+                    <li key={lim}>• {lim}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1.5 text-[#6f8299]">
+                  Telemetry matches configured adapter capabilities.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-3 px-5 py-4">
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 font-mono text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/20"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete agent
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-rose-200">Confirm permanent delete?</span>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={handleDelete}
+                    className="min-h-[38px] rounded bg-rose-600 px-3 py-1 font-mono text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+                  >
+                    {deleting ? 'Deleting…' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="min-h-[38px] rounded border border-[#2d4057] bg-[#141d29] px-3 py-1 font-mono text-xs text-[#cbd5e1]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="Score history"
+          subtitle="Deterministic score progression across stored runs for this agent."
+          className="lg:col-span-7"
+        >
+          {scoreSeries.length === 0 ? (
+            <p className="py-12 text-center text-sm text-[#6f8299]">
+              No completed runs with historical score points yet.
+            </p>
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={scoreSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid stroke="#1e2b3c" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="date" stroke="#6f8299" fontSize={11} tickLine={false} axisLine={false} />
+                  <YAxis domain={[0, 100]} stroke="#6f8299" fontSize={11} tickLine={false} axisLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0e141d',
+                      border: '1px solid #2d4057',
+                      borderRadius: '6px',
+                      color: '#eef3f9',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="score"
+                    stroke="#22d3ee"
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: '#22d3ee' }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <Panel
+        title="Recent runs for this agent"
+        subtitle="Inspect live trace logs or deterministic score reports."
+        noPadding
+      >
+        {runs.length === 0 ? (
+          <div className="p-6 text-sm text-[#98a8bc]">
+            No runs executed for this agent yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[580px] text-left text-sm">
+              <thead className="border-b border-[#1e2b3c] bg-[#0a0f16] font-mono text-[11px] uppercase tracking-wider text-[#6f8299]">
+                <tr>
+                  <th className="px-5 py-3">Run ID</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Score</th>
+                  <th className="px-4 py-3">Passed / Total</th>
+                  <th className="px-4 py-3">Started</th>
+                  <th className="px-5 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e2b3c]">
+                {runs.map((run) => (
+                  <tr key={run.id} className="hover:bg-[#141d29]/60">
+                    <td className="px-5 py-3.5 font-mono text-xs text-[#eef3f9]">{run.id}</td>
+                    <td className="px-4 py-3.5">
+                      <StatusBadge status={run.status} />
+                    </td>
+                    <td className={`px-4 py-3.5 font-mono font-semibold tabular-nums ${scoreToneClass(run.score)}`}>
+                      {typeof run.score === 'number' ? `${run.score}` : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 font-mono text-xs text-[#cbd5e1] tabular-nums">
+                      {run.passed_scenarios ?? 0} / {run.total_scenarios}
+                    </td>
+                    <td className="px-4 py-3.5 font-mono text-xs text-[#98a8bc] tabular-nums">
+                      {formatUtcDate(run.started_at)}
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <Link
+                        href={run.status === 'completed' ? `/tests/${run.id}/report` : `/tests/${run.id}`}
+                        className="inline-flex min-h-[36px] items-center rounded border border-[#2d4057] bg-[#141d29] px-3 py-1 font-mono text-xs text-[#eef3f9] hover:border-[#22d3ee] hover:text-[#22d3ee]"
+                      >
+                        {run.status === 'completed' ? 'View report' : 'Open run'}
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title="Recorded findings history"
+        subtitle="Issues verified during previous evaluations of this target."
+        noPadding
+      >
+        {findings.length === 0 ? (
+          <div className="p-6 text-sm text-[#98a8bc]">
+            No findings recorded on recent runs for this agent.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#1e2b3c]">
+            {findings.map((finding) => (
+              <div key={finding.id} className="space-y-2 px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SeverityBadge severity={finding.severity} />
+                    <span className="font-mono text-xs text-[#6f8299]">{finding.id}</span>
+                    <h3 className="text-sm font-semibold text-[#eef3f9]">{finding.title}</h3>
+                  </div>
+                  <StatusBadge status={finding.classification || finding.status || 'open'} />
+                </div>
+                <p className="text-xs leading-6 text-[#98a8bc]">{finding.description}</p>
+                {finding.recommendation && (
+                  <p className="text-xs leading-5 text-[#cbd5e1]">
+                    <span className="font-semibold text-[#22d3ee]">Remediation: </span>
+                    {finding.recommendation}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  )
 }

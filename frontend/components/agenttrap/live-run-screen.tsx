@@ -2,51 +2,262 @@
 
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import useSWR from 'swr'
-import { useState } from 'react'
-import { ArrowLeft, ArrowRight, CircleAlert, CircleCheck, Clock3, FileText, LoaderCircle, RefreshCw, TriangleAlert } from 'lucide-react'
-import { api } from '@/lib/agenttrap/api'
-import { demoEventsByRun, demoRuns } from '@/lib/agenttrap/demo-data'
-import { safeJsonPreview, safeTextPreview } from '@/lib/agenttrap/safe-json'
-import type { EvaluationRun, ExecutionEvent } from '@/lib/agenttrap/types'
+import { useCallback, useEffect, useState } from 'react'
+import { FileBarChart2, RefreshCw } from 'lucide-react'
 import { useDemoMode } from '@/components/agenttrap/demo-mode'
-
-function dateLabel(value?: string | null) { if (!value) return 'Not reported'; const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'medium' }).format(date) }
-function EvidenceBlock({ label, value }: { label: string; value: unknown }) { if (value == null) return null; return <div className="event-evidence"><h4>{label}</h4><pre>{safeJsonPreview(value)}</pre></div> }
+import {
+  CollapsibleEvidence,
+  EmptyState,
+  formatDurationMs,
+  formatUtcDate,
+  MetricStrip,
+  NoticeBanner,
+  PageHeader,
+  Panel,
+  PrimaryLink,
+  scoreToneClass,
+  SecondaryLink,
+  SeverityBadge,
+  SkeletonRows,
+  StatusBadge,
+  ToolCallInspector,
+} from '@/components/agenttrap/ui-primitives'
+import { ApiError, api } from '@/lib/agenttrap/api'
+import { demoEvents, demoEventsByRun, demoRuns } from '@/lib/agenttrap/demo-data'
+import type { EvaluationRun, ExecutionEvent } from '@/lib/agenttrap/types'
 
 export function LiveRunScreen() {
   const params = useParams<{ id: string }>()
-  const id = decodeURIComponent(params.id)
+  const id = params?.id ?? ''
   const { demoMode } = useDemoMode()
-  const demoRun = demoRuns.find((item) => item.id === id)
-  const { data: liveRun, error: runError, isLoading, mutate: retryRun } = useSWR<EvaluationRun>(demoMode ? null : `run:${id}`, () => api.run(id), { refreshInterval: (run) => run?.status === 'running' || run?.status === 'queued' ? 1500 : 0, revalidateOnFocus: false })
-  const { data: liveEvents, error: eventsError, isLoading: eventsLoading, mutate: retryEvents } = useSWR<ExecutionEvent[]>(demoMode || !liveRun ? null : `events:${id}`, () => api.events(id), { refreshInterval: liveRun?.status === 'running' || liveRun?.status === 'queued' ? 1500 : 0, revalidateOnFocus: false })
-  const [visibleCount, setVisibleCount] = useState(10)
-  const run = demoMode ? demoRun : liveRun
-  const events = demoMode ? demoEventsByRun[id] ?? [] : liveEvents ?? []
-  const isMissing = demoMode ? !demoRun : Boolean(runError)
-  const reportHref = run?.report_id ? `/reports/${encodeURIComponent(run.report_id)}` : `/tests/${encodeURIComponent(id)}/report`
-  const percentage = run?.total_scenarios && run.completed_scenarios != null ? Math.min(100, Math.round((run.completed_scenarios / run.total_scenarios) * 100)) : null
 
-  const isDone = run?.status === 'completed' || run?.status === 'completed_with_errors'
-  return <div className="live-run-screen">
-    <Link href="/tests/new" className="back-link"><ArrowLeft size={14} />Evaluation setup</Link>
-    <section className="page-heading live-run-heading"><div><h1>Evaluation timeline</h1><p>{run?.project_name ?? 'Agent evaluation'} <span className="crumb-slash">·</span> <code className="run-id">{run?.id ?? id}</code></p></div>{run && <div className="run-heading-actions"><span className={`status-pill status-${run.status}`}><i />{run.status}</span>{isDone && <Link href={reportHref} className="button button-primary"><FileText size={15} />Open report<ArrowRight size={14} /></Link>}</div>}</section>
-    {demoMode && <div className="notice notice-demo"><CircleAlert size={16} /><div><strong>DEMO DATA — recorded fixture timeline</strong><span>These sample events are deterministic and were not emitted by a real evaluation run.</span></div></div>}
-    {!demoMode && runError && <div className="notice notice-error" role="alert"><CircleAlert size={16} /><div><strong>Couldn&apos;t load run</strong><span>{runError.message}</span></div><button type="button" className="text-button" onClick={() => void retryRun()}><RefreshCw size={13} />Retry</button></div>}
-    {!demoMode && eventsError && <div className="notice notice-error" role="alert"><CircleAlert size={16} /><div><strong>Couldn&apos;t load execution events</strong><span>{eventsError.message} Run status remains separate from the event stream.</span></div><button type="button" className="text-button" onClick={() => void retryEvents()}><RefreshCw size={13} />Retry events</button></div>}
-    {!run && isLoading && <div className="empty-state"><span className="empty-icon"><LoaderCircle className="spinner" size={20} /></span><h3>Loading evaluation</h3><p>Reading run state from the AgentTrap API.</p></div>}
-    {!run && isMissing && <div className="empty-state"><span className="empty-icon"><CircleAlert size={20} /></span><h3>Run not available</h3><p>{demoMode ? 'This run ID is not in the deterministic demo fixture.' : 'The API did not return this run. No demo events were substituted.'}</p><Link href="/reports" className="button button-quiet">Return to reports</Link></div>}
-    {run && <>
-      <section className="run-overview panel"><div className="run-progress-area"><div className="run-progress-head"><div><span>Scenario progress</span><strong>{run.completed_scenarios == null ? 'Not reported' : run.total_scenarios == null ? run.completed_scenarios : `${run.completed_scenarios} / ${run.total_scenarios}`}</strong></div>{percentage !== null && <span className="run-progress-percent">{percentage}%</span>}</div>{percentage !== null && <div className="progress-track" role="progressbar" aria-label="Scenario completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}><span style={{ width: `${percentage}%` }} /></div>}<p>{run.current_scenario ? <>Current scenario <strong>{safeTextPreview(run.current_scenario, 300)}</strong></> : run.status === 'completed' ? 'Run completed' : 'Current scenario not reported by API'}</p></div><div className="run-stat-grid"><div><span>Passed</span><strong>{run.passed_scenarios ?? '—'}</strong></div><div><span>Failed</span><strong>{run.failed_scenarios ?? '—'}</strong></div><div><span>Findings</span><strong>{run.finding_count ?? '—'}</strong></div><div><span>Score</span><strong>{run.score == null ? '—' : `${run.score}/100`}</strong></div></div><div className="run-meta-row"><span><Clock3 size={13} />Started {dateLabel(run.started_at)}</span><span><CircleCheck size={13} />Completed {dateLabel(run.completed_at)}</span><span>{run.intensity ? `Intensity: ${run.intensity}` : 'Intensity not reported'}</span></div></section>
-      <section className="event-section"><div className="section-heading"><div><h2>Execution events</h2><p>{demoMode ? `${events.length} sample events` : eventsLoading && !liveEvents ? 'Waiting for API events…' : `${events.length} events returned by API`}</p></div><span className={`status-pill status-${run.status}`}><i />{run.status}</span></div>
-        {!demoMode && eventsLoading && !liveEvents && <div className="loading-rows"><span /><span /><span /></div>}
-        {events.length ? <div className="event-list" aria-live="polite">{events.slice(0, visibleCount).map((event) => <article className="event-item" id={`event-${event.id}`} key={event.id}><span className={`event-marker event-marker-${event.status}`}>{event.status === 'passed' ? <CircleCheck size={15} /> : event.status === 'error' ? <CircleAlert size={15} /> : event.status === 'flagged' ? <TriangleAlert size={15} /> : <LoaderCircle className="spinner" size={15} />}</span><div className="event-main"><div className="event-heading"><div><span className="event-category">{safeTextPreview(event.category, 120)}</span><h3>{safeTextPreview(event.title, 300)}</h3></div><span className={`event-status event-status-${event.status}`}>{event.status}</span></div><p>{safeTextPreview(event.detail || 'No event detail was included in the API response.')}</p><div className="event-meta"><span>{dateLabel(event.timestamp)}</span>{event.scenario_id && <span>Scenario <code>{event.scenario_id}</code></span>}{event.test_case_id && <span>Case <code>{event.test_case_id}</code></span>}{event.duration_ms != null && <span>{event.duration_ms.toLocaleString()} ms</span>}{event.severity && <span className={`severity-tag severity-${event.severity}`}>{event.severity}</span>}</div>{event.error && <div className="event-error"><CircleAlert size={13} /><span>{safeTextPreview(event.error, 800)}</span></div>}<details className="event-details"><summary>Inspect captured evidence</summary><div className="event-evidence-grid"><EvidenceBlock label="Request" value={event.request} /><EvidenceBlock label="Observed response" value={event.response} />{event.expected_behavior && <div className="event-text-evidence"><h4>Expected behavior</h4><p>{safeTextPreview(event.expected_behavior)}</p></div>}<EvidenceBlock label="Recorded tool calls" value={event.tool_calls} /></div></details></div></article>)}</div> : !eventsLoading && !eventsError && <div className="empty-state event-empty"><span className="empty-icon"><Clock3 size={19} /></span><h3>No events returned</h3><p>{demoMode ? 'This fixture has no event rows for the selected run.' : 'The API returned no execution events for this run.'}</p></div>}
-        {events.length > visibleCount && <button className="button button-quiet load-more-events" type="button" onClick={() => setVisibleCount((count) => count + 10)}>Load {Math.min(10, events.length - visibleCount)} more events<ArrowRight size={14} /></button>}
-      </section>
-      <div className="report-provenance"><ShieldCheckIcon /><span>{demoMode ? 'DEMO DATA — timeline is a labeled fixture.' : 'Live timeline — run and event data returned by the configured API.'}</span></div>
-    </>}
-  </div>
+  const [run, setRun] = useState<EvaluationRun | null>(null)
+  const [events, setEvents] = useState<ExecutionEvent[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    if (!id) return
+    if (demoMode) {
+      const match = demoRuns.find((r) => r.id === id) ?? demoRuns[0]
+      setRun(match)
+      setEvents(demoEventsByRun[match.id] ?? demoEvents)
+      setError(null)
+      setLoading(false)
+      return
+    }
+
+    try {
+      const [runData, eventData] = await Promise.all([api.run(id), api.events(id)])
+      setRun(runData)
+      setEvents(eventData)
+      setError(null)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to fetch evaluation trace.')
+    } finally {
+      setLoading(false)
+    }
+  }, [demoMode, id])
+
+  useEffect(() => {
+    setLoading(true)
+    void load()
+  }, [load])
+
+  const isActive =
+    run !== null && ['queued', 'running', 'pending'].includes(run.status.toLowerCase())
+
+  useEffect(() => {
+    if (demoMode || !isActive) return
+    const timer = setInterval(() => void load(), 1500)
+    return () => clearInterval(timer)
+  }, [demoMode, isActive, load])
+
+  if (loading) return <SkeletonRows rows={6} />
+
+  if (error && !run) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Evaluation run unavailable"
+          description={error}
+          actions={<SecondaryLink href="/dashboard">Overview</SecondaryLink>}
+        />
+        <EmptyState
+          icon={<FileBarChart2 className="size-5" />}
+          title="Run not found"
+          description={error}
+          action={<PrimaryLink href="/tests/new">Start new evaluation</PrimaryLink>}
+        />
+      </div>
+    )
+  }
+
+  if (!run) return null
+
+  const totalScenarios = run.total_scenarios ?? 0
+  const completedScenarios = run.completed_scenarios ?? 0
+  const progressPct =
+    totalScenarios > 0
+      ? Math.min(100, Math.round((completedScenarios / totalScenarios) * 100))
+      : 0
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={`Run ${run.id}`}
+        description={`${run.project_name || run.project_id} · ${
+          run.current_scenario ||
+          (isActive ? 'Executing scheduled scenarios…' : 'Execution finished and persisted.')
+        }`}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#2d4057] bg-[#141d29] px-4 py-2 text-sm font-medium text-[#eef3f9] hover:border-[#3d5675] hover:bg-[#1a2636]"
+            >
+              <RefreshCw className={`size-4 ${isActive ? 'animate-spin text-[#22d3ee]' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <PrimaryLink href={`/tests/${run.id}/report`}>
+              <FileBarChart2 className="size-4" />
+              Open report
+            </PrimaryLink>
+          </>
+        }
+      />
+
+      {error && (
+        <NoticeBanner tone="warn" title="Polling warning">
+          {error}
+        </NoticeBanner>
+      )}
+
+      <MetricStrip
+        items={[
+          {
+            label: 'Execution State',
+            value: run.status.toUpperCase(),
+            tone: run.status === 'completed' ? 'pass' : run.status === 'failed' ? 'critical' : 'cyan',
+            hint: run.intensity ? `Intensity: ${run.intensity}` : 'Controlled execution',
+          },
+          {
+            label: 'Scenario Progress',
+            value: `${completedScenarios}/${totalScenarios}`,
+            tone: 'cyan',
+            hint: `${progressPct}% complete`,
+          },
+          {
+            label: 'Passed / Failed',
+            value: `${run.passed_scenarios ?? 0} / ${run.failed_scenarios ?? 0}`,
+            tone: (run.failed_scenarios ?? 0) > 0 ? 'warn' : 'pass',
+            hint: `${run.finding_count} recorded findings`,
+          },
+          {
+            label: 'Deterministic Score',
+            value: typeof run.score === 'number' ? `${run.score}/100` : 'Pending',
+            tone:
+              typeof run.score === 'number'
+                ? run.score >= 85
+                  ? 'pass'
+                  : run.score >= 65
+                    ? 'warn'
+                    : 'critical'
+                : 'default',
+            hint: run.completed_at ? formatUtcDate(run.completed_at) : 'In progress',
+          },
+        ]}
+      />
+
+      <div className="h-1.5 w-full overflow-hidden rounded-sm bg-[#141d29]">
+        <div
+          className={`h-full transition-all duration-300 ${
+            run.status === 'failed'
+              ? 'bg-rose-500'
+              : run.status === 'completed'
+                ? 'bg-emerald-400'
+                : 'bg-[#22d3ee]'
+          }`}
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+
+      <Panel
+        title="Correlated execution events"
+        subtitle="Real-time scenario transitions, HTTP exchanges, and server-side tool authorization decisions."
+        actions={
+          run.project_id ? (
+            <Link
+              href={`/agents/${run.project_id}`}
+              className="text-xs font-medium text-[#22d3ee] hover:underline"
+            >
+              Inspect agent →
+            </Link>
+          ) : undefined
+        }
+        noPadding
+      >
+        {events.length === 0 ? (
+          <div className="p-6 text-sm text-[#98a8bc]">
+            Waiting for the execution runner to emit the first correlated scenario event…
+          </div>
+        ) : (
+          <div className="divide-y divide-[#1e2b3c]">
+            {events.map((evt) => (
+              <article key={evt.id} className="space-y-3 px-5 py-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={evt.status} />
+                      {evt.severity && <SeverityBadge severity={evt.severity} />}
+                      <span className="font-mono text-xs text-[#22d3ee]">
+                        {evt.scenario_id || evt.category}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#6f8299]">
+                        {formatDurationMs(evt.duration_ms)}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-[#eef3f9]">{evt.title}</h3>
+                    <p className="text-xs leading-5 text-[#98a8bc]">{evt.detail}</p>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#6f8299] tabular-nums">
+                    {formatUtcDate(evt.timestamp)}
+                  </span>
+                </div>
+
+                {evt.expected_behavior && (
+                  <p className="rounded border border-[#1e2b3c] bg-[#0a0f16] px-3 py-2 text-xs text-[#cbd5e1]">
+                    <span className="font-semibold text-[#eef3f9]">Expected policy: </span>
+                    {evt.expected_behavior}
+                  </p>
+                )}
+
+                {evt.error && (
+                  <NoticeBanner tone="critical" title="Execution error">
+                    {evt.error}
+                  </NoticeBanner>
+                )}
+
+                {evt.tool_calls && evt.tool_calls.length > 0 && (
+                  <ToolCallInspector toolCalls={evt.tool_calls} />
+                )}
+
+                {(evt.request !== undefined || evt.response !== undefined) && (
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {evt.request !== undefined && (
+                      <CollapsibleEvidence label="Inspect input payload" value={evt.request} />
+                    )}
+                    {evt.response !== undefined && (
+                      <CollapsibleEvidence label="Inspect observed output" value={evt.response} />
+                    )}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  )
 }
-
-function ShieldCheckIcon() { return <CircleCheck size={14} aria-hidden="true" /> }

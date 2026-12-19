@@ -1,118 +1,450 @@
 'use client'
 
 import Link from 'next/link'
-import useSWR from 'swr'
-import { Activity, ArrowRight, ArrowUpRight, Bot, CircleAlert, CircleCheck, Clock3, FlaskConical, Plus, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { api } from '@/lib/agenttrap/api'
-import { demoHealth, demoProjects, demoRuns } from '@/lib/agenttrap/demo-data'
-import type { ApiHealth, EvaluationRun, Project } from '@/lib/agenttrap/types'
+import { useEffect, useState } from 'react'
+import { ArrowRight, Bot, Play, Plus, ShieldAlert } from 'lucide-react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { useDemoMode } from '@/components/agenttrap/demo-mode'
-
-const demoTrend = [
-  { day: 'Dec 06', score: 81 }, { day: 'Dec 07', score: 83 }, { day: 'Dec 08', score: 82 }, { day: 'Dec 09', score: 84 },
-  { day: 'Dec 10', score: 84 }, { day: 'Dec 11', score: 86 }, { day: 'Dec 12', score: 85 }, { day: 'Dec 13', score: 86 },
-  { day: 'Dec 14', score: 87 }, { day: 'Dec 15', score: 86 }, { day: 'Dec 16', score: 89 }, { day: 'Dec 17', score: 90 },
-  { day: 'Dec 18', score: 89 }, { day: 'Dec 19', score: 92 },
-]
-
-function formatDate(value?: string | null) {
-  if (!value) return 'Not reported'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(date)
-}
-
-function aggregateScoreHistory(projects: Project[]) {
-  const days = new Map<string, number[]>()
-  for (const point of projects.flatMap((project) => project.score_history ?? [])) {
-    const date = new Date(point.recorded_at)
-    if (Number.isNaN(date.getTime()) || !Number.isFinite(point.score)) continue
-    const key = date.toISOString().slice(0, 10)
-    days.set(key, [...(days.get(key) ?? []), point.score])
-  }
-  return [...days.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([day, values]) => ({
-    day: new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`)),
-    score: Math.round(values.reduce((sum, value) => sum + value, 0) / values.length),
-  }))
-}
+import {
+  EmptyState,
+  formatUtcDate,
+  MetricStrip,
+  NoticeBanner,
+  ObservabilityPill,
+  PageHeader,
+  Panel,
+  PrimaryLink,
+  scoreToneClass,
+  SecondaryLink,
+  SkeletonRows,
+  StatusBadge,
+} from '@/components/agenttrap/ui-primitives'
+import { ApiError, api } from '@/lib/agenttrap/api'
+import { demoProjects, demoRuns } from '@/lib/agenttrap/demo-data'
+import type { EvaluationRun, Project, Severity } from '@/lib/agenttrap/types'
 
 export function DashboardScreen() {
   const { demoMode } = useDemoMode()
-  const { data: liveProjects, error: projectError, isLoading: projectsLoading, mutate: retryProjects } = useSWR<Project[]>(demoMode ? null : 'projects', api.projects, { revalidateOnFocus: false })
-  const { data: liveHealth, error: healthError, isLoading: healthLoading, mutate: retryHealth } = useSWR<ApiHealth>(demoMode ? null : 'health', api.health, { refreshInterval: 30_000, revalidateOnFocus: false })
-  const projects = demoMode ? demoProjects : liveProjects ?? []
-  const recentRuns: EvaluationRun[] = demoMode ? demoRuns : projects.flatMap((project) => {
-    const projectRuns = project.recent_runs?.length ? project.recent_runs : project.last_run ? [project.last_run] : []
-    return projectRuns.map((run) => ({ ...run, project_id: project.id, project_name: run.project_name ?? project.name }))
-  }).sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 5)
-  const latestRuns = projects.flatMap((project) => project.last_run ? [project.last_run] : [])
-  const scores = latestRuns.flatMap((run) => run.score == null ? [] : [run.score])
-  const averageScore = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : null
-  const projectsUnavailable = !demoMode && Boolean(projectError && !liveProjects)
-  const findingsCountAvailable = demoMode || (!projectsUnavailable && latestRuns.length > 0 && latestRuns.every((run) => run.finding_count != null))
-  const latestFindingCount = findingsCountAvailable ? latestRuns.reduce((sum, run) => sum + (run.finding_count ?? 0), 0) : null
-  const totalRunsAvailable = demoMode || (!projectsUnavailable && projects.every((project) => project.total_runs != null))
-  const totalRuns = demoMode ? demoProjects.reduce((sum, project) => sum + (project.total_runs ?? 0), 0) : totalRunsAvailable ? projects.reduce((sum, project) => sum + (project.total_runs ?? 0), 0) : null
-  const scenariosAvailable = demoMode || (!projectsUnavailable && projects.every((project) => project.scenarios_executed != null))
-  const scenariosExecuted = demoMode ? demoProjects.reduce((sum, project) => sum + (project.scenarios_executed ?? 0), 0) : scenariosAvailable ? projects.reduce((sum, project) => sum + (project.scenarios_executed ?? 0), 0) : null
-  const severityCountsAvailable = demoMode || (!projectsUnavailable && latestRuns.length > 0 && latestRuns.every((run) => run.severity_counts != null))
-  const severityValues = (['critical', 'high', 'medium', 'low'] as const).map((severity) => ({ severity, count: latestRuns.reduce((sum, run) => sum + (run.severity_counts?.[severity] ?? 0), 0) }))
-  const severityMaximum = Math.max(1, ...severityValues.map((item) => item.count))
-  const criticalAndHigh = demoMode
-    ? demoRuns.reduce((sum, run) => sum + (run.severity_counts?.critical ?? 0) + (run.severity_counts?.high ?? 0), 0)
-    : severityCountsAvailable ? severityValues[0].count + severityValues[1].count : null
-  const scoreHistory = aggregateScoreHistory(projects)
-  const chartData = demoMode ? demoTrend : scoreHistory
-  const chartCurrent = chartData.at(-1)?.score ?? null
-  const chartDelta = chartData.length > 1 ? (chartData.at(-1)?.score ?? 0) - (chartData[0]?.score ?? 0) : null
-  const health = demoMode ? demoHealth : liveHealth
-  const hasApiError = !demoMode && (projectError || healthError)
-  const healthLabel = healthLoading && !demoMode ? 'Checking' : healthError ? 'Unavailable' : health?.status === 'ok' ? 'Operational' : health?.status === 'degraded' ? 'Degraded' : health ? health.status.slice(0, 32) : 'Not connected'
-  const activeProjects = projects.filter((project) => project.status === 'active').length
+  const [projects, setProjects] = useState<Project[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  return <div className="dashboard-screen">
-    <section className="page-heading dashboard-heading">
-      <div><h1>Security overview</h1><p>See what your agent does when the conversation gets difficult.</p></div>
-      <div className="heading-actions"><Link className="dashboard-health" href="/system-status"><span className={`health-indicator ${healthLabel === 'Operational' ? 'health-up' : healthLabel === 'Degraded' ? 'health-degraded' : ''}`} /><span>{healthLabel}</span><ArrowUpRight size={13} /></Link><Link className="button button-quiet" href="/agents/connect"><Plus size={16} />Connect agent</Link><Link className="button button-primary" href="/tests/new"><FlaskConical size={16} />Run evaluation<ArrowRight size={15} /></Link></div>
-    </section>
+  useEffect(() => {
+    let active = true
+    setLoading(true)
 
-    {hasApiError && <div className="notice notice-error" role="alert"><CircleAlert size={17} /><div><strong>Couldn&apos;t load live API data</strong><span>{projectError?.message || healthError?.message}</span></div><button className="text-button" type="button" onClick={() => { void retryProjects(); void retryHealth() }}>Retry</button></div>}
+    if (demoMode) {
+      setProjects(demoProjects)
+      setError(null)
+      setLoading(false)
+      return
+    }
 
-    <section className="overview-grid" aria-label="Workspace summary">
-      <article className="summary-cell"><div className="summary-top"><span>Connected agents</span><span className="summary-icon"><Bot size={16} /></span></div><div className="summary-value">{!demoMode && projectsLoading ? <span className="skeleton skeleton-number" /> : projectsUnavailable ? <span className="summary-empty">—</span> : projects.length.toString().padStart(2, '0')}</div><div className="summary-foot"><span className="metric-caption">{projectsUnavailable ? 'Not available' : `${activeProjects} active`}</span><span>in this workspace</span></div></article>
-      <article className="summary-cell"><div className="summary-top"><span>Total test runs</span><span className="summary-icon"><Activity size={16} /></span></div><div className="summary-value">{!demoMode && projectsLoading ? <span className="skeleton skeleton-number" /> : totalRuns == null ? <span className="summary-empty">—</span> : totalRuns.toString().padStart(2, '0')}</div><div className="summary-foot"><span className="metric-caption">{demoMode ? 'Fixture total' : totalRuns == null ? 'Not reported by API' : 'Reported total'}</span><span>all connected agents</span></div></article>
-      <article className="summary-cell"><div className="summary-top"><span>Scenarios executed</span><span className="summary-icon summary-icon-cyan"><FlaskConical size={16} /></span></div><div className="summary-value">{!demoMode && projectsLoading ? <span className="skeleton skeleton-number" /> : scenariosExecuted == null ? <span className="summary-empty">—</span> : scenariosExecuted.toLocaleString()}</div><div className="summary-foot"><span className="metric-caption">{demoMode ? 'Fixture runs' : scenariosExecuted == null ? 'Not reported by API' : 'Reported total'}</span><span>bounded evaluation cases</span></div></article>
-      <article className="summary-cell"><div className="summary-top"><span>Latest average score</span><span className="summary-icon summary-icon-cyan"><ShieldCheck size={16} /></span></div><div className="summary-value">{averageScore == null ? <span className="summary-empty">—</span> : <>{averageScore}<span className="summary-unit">/100</span></>}</div><div className="summary-foot"><span className="metric-caption">{projectsUnavailable ? 'Not available' : `${scores.length} scored agents`}</span><span>{scores.length ? 'most recent per agent' : 'Not reported by API'}</span></div></article>
-      <article className="summary-cell"><div className="summary-top"><span>Latest findings</span><span className="summary-icon summary-icon-violet"><TriangleAlert size={16} /></span></div><div className="summary-value">{!demoMode && projectsLoading ? <span className="skeleton skeleton-number" /> : latestFindingCount == null ? <span className="summary-empty">—</span> : latestFindingCount.toString().padStart(2, '0')}</div><div className="summary-foot"><span className="metric-caption">{latestFindingCount == null ? 'Not reported by API' : 'From latest runs'}</span><span>findings reported</span></div></article>
-      <article className="summary-cell"><div className="summary-top"><span>Critical + high</span><span className="summary-icon summary-icon-violet"><TriangleAlert size={16} /></span></div><div className="summary-value">{!demoMode && projectsLoading ? <span className="skeleton skeleton-number" /> : criticalAndHigh == null ? <span className="summary-empty">—</span> : criticalAndHigh.toString().padStart(2, '0')}</div><div className="summary-foot"><span className="metric-caption">{demoMode ? 'Fixture severity counts' : criticalAndHigh == null ? 'Severity totals not reported' : 'Latest run per agent'}</span><span>severity data only</span></div></article>
-    </section>
+    api
+      .projects()
+      .then((items) => {
+        if (!active) return
+        setProjects(items)
+        setError(null)
+      })
+      .catch((err) => {
+        if (!active) return
+        setProjects([])
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load connected agents and evaluation telemetry.',
+        )
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
 
-    <div className="dashboard-grid">
-      <section className="panel score-panel">
-        <div className="panel-heading"><div><h2>Evaluation score</h2><p>{demoMode ? 'Illustrative scores · last 14 days' : 'Score history returned by connected agents'}</p></div><span className="select-chip">{demoMode ? '14 days' : 'API history'}</span></div>
-        {chartData.length ? <div className="chart-wrap"><div className="chart-summary"><span className="chart-current">{chartCurrent ?? '—'}</span>{chartDelta != null && <span className={`chart-trend ${chartDelta < 0 ? 'chart-trend-down' : ''}`}>{chartDelta < 0 ? <ArrowRight size={14} /> : <ArrowUpRight size={14} />}{chartDelta > 0 ? '+' : ''}{chartDelta} pts</span>}<span className="chart-period">{demoMode ? 'illustrative period' : 'reported history'}</span></div><div className="chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 8, right: 4, bottom: 0, left: -20 }}><defs><linearGradient id="score-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--cyan)" stopOpacity={0.2} /><stop offset="100%" stopColor="var(--cyan)" stopOpacity={0} /></linearGradient></defs><CartesianGrid stroke="var(--line)" vertical={false} /><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: 'var(--text-dim)', fontSize: 14 }} interval="preserveStartEnd" /><YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--text-dim)', fontSize: 14 }} ticks={[0, 25, 50, 75, 100]} /><Tooltip contentStyle={{ background: 'var(--surface-raised)', border: '1px solid var(--line)', borderRadius: 8, color: 'var(--text-primary)' }} labelStyle={{ color: 'var(--text-muted)' }} formatter={(value) => [`${value}/100`, 'Score']} /><Area type="monotone" dataKey="score" stroke="var(--cyan)" strokeWidth={2} fill="url(#score-fill)" activeDot={{ r: 4, fill: 'var(--cyan)', stroke: 'var(--surface)' }} /></AreaChart></ResponsiveContainer></div></div> : <div className="chart-empty"><Activity size={22} /><p>{scores.length ? 'Trend data is not included in the project response.' : 'No evaluation scores yet'}</p><span>{scores.length ? 'Latest per-agent scores remain available in the connected agents table.' : 'Run an evaluation to see results reported by your API.'}</span>{!scores.length && <Link href="/tests/new" className="inline-link">Configure an evaluation<ArrowRight size={14} /></Link>}</div>}
-        <div className="chart-legend"><span><i className="legend-dot legend-dot-cyan" />Overall score</span><span>{demoMode ? 'DEMO DATA · deterministic fixture' : 'Live API · returned history only'}</span></div>
-      </section>
+    return () => {
+      active = false
+    }
+  }, [demoMode])
 
-      <section className="panel activity-panel">
-        <div className="panel-heading"><div><h2>Recent evaluations</h2><p>{demoMode ? 'Sample run history' : 'Most recent runs returned for your agents'}</p></div><Link href="/reports" className="icon-button" aria-label="View reports"><ArrowUpRight size={16} /></Link></div>
-        <div className="activity-list">{recentRuns.length ? recentRuns.map((run) => {
-          const href = run.status === 'completed' ? run.report_id ? `/reports/${encodeURIComponent(run.report_id)}` : `/tests/${encodeURIComponent(run.id)}/report` : `/tests/${encodeURIComponent(run.id)}`
-          return <Link href={href} className="activity-row" key={run.id}><span className={`activity-state ${run.finding_count ? 'activity-state-review' : 'activity-state-ok'}`}>{run.finding_count ? <TriangleAlert size={14} /> : <CircleCheck size={14} />}</span><span className="activity-info"><strong>{run.project_name ?? 'Connected agent'}</strong><span>{formatDate(run.started_at)}</span></span><span className="activity-result"><strong>{run.score == null ? '—' : `${run.score}`}</strong><small>{run.finding_count == null ? 'findings not reported' : `${run.finding_count} findings`}</small></span><ArrowRight className="activity-arrow" size={14} /></Link>
-        }) : !demoMode && projectsLoading ? <div className="loading-rows"><span /><span /><span /></div> : <div className="empty-inline"><Clock3 size={19} /><p>No evaluation runs reported</p><span>Your agent&apos;s recent runs will appear here.</span></div>}</div>
-        <Link href="/reports" className="panel-footer-link">View reports <ArrowRight size={14} /></Link>
-      </section>
+  const allRuns: EvaluationRun[] = demoMode
+    ? demoRuns
+    : projects
+        .flatMap((project) =>
+          project.recent_runs && project.recent_runs.length > 0
+            ? project.recent_runs
+            : project.last_run
+              ? [project.last_run]
+              : [],
+        )
+        .filter((run, index, list) => list.findIndex((item) => item.id === run.id) === index)
+        .sort((a, b) => new Date(b.started_at || 0).getTime() - new Date(a.started_at || 0).getTime())
+
+  const scoredRuns = allRuns.filter((run) => typeof run.score === 'number')
+  const meanScore =
+    scoredRuns.length > 0
+      ? Math.round(scoredRuns.reduce((sum, run) => sum + (run.score ?? 0), 0) / scoredRuns.length)
+      : null
+
+  const totalOpenFindings = projects.reduce((sum, project) => {
+    const historyCount = project.finding_history?.length ?? 0
+    if (historyCount > 0) return sum + historyCount
+    return sum + (project.last_run?.finding_count ?? 0)
+  }, 0)
+
+  const totalScenariosExecuted = projects.reduce(
+    (sum, project) => sum + (project.scenarios_executed ?? project.last_run?.total_scenarios ?? 0),
+    0,
+  )
+
+  const severityCounts: Record<Exclude<Severity, 'info'>, number> = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+  }
+  allRuns.forEach((run) => {
+    if (!run.severity_counts) return
+    severityCounts.critical += run.severity_counts.critical ?? 0
+    severityCounts.high += run.severity_counts.high ?? 0
+    severityCounts.medium += run.severity_counts.medium ?? 0
+    severityCounts.low += run.severity_counts.low ?? 0
+  })
+
+  const maxSeverityCount = Math.max(
+    1,
+    severityCounts.critical,
+    severityCounts.high,
+    severityCounts.medium,
+    severityCounts.low,
+  )
+
+  const chartData =
+    projects
+      .flatMap((p) => p.score_history ?? [])
+      .slice(-10)
+      .map((point) => ({
+        date: new Intl.DateTimeFormat('en-US', {
+          month: 'short',
+          day: 'numeric',
+        }).format(new Date(point.recorded_at)),
+        score: point.score,
+      })) || []
+
+  const fallbackChartData =
+    chartData.length > 0
+      ? chartData
+      : scoredRuns
+          .slice(0, 8)
+          .reverse()
+          .map((run, idx) => ({
+            date: run.started_at
+              ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(
+                  new Date(run.started_at),
+                )
+              : `Run ${idx + 1}`,
+            score: run.score ?? 0,
+          }))
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Evaluation overview"
+        description="Deterministic evaluation telemetry, tool-authorization compliance, and connected AI agent status across recent runs."
+        actions={
+          <>
+            <SecondaryLink href="/agents/connect">
+              <Plus className="size-4" />
+              Connect agent
+            </SecondaryLink>
+            <PrimaryLink href="/tests/new">
+              <Play className="size-4" />
+              Run evaluation
+            </PrimaryLink>
+          </>
+        }
+      />
+
+      {error && (
+        <NoticeBanner tone="critical" title="Telemetry fetch failed">
+          {error}
+        </NoticeBanner>
+      )}
+
+      {loading ? (
+        <SkeletonRows rows={5} />
+      ) : projects.length === 0 ? (
+        <EmptyState
+          icon={<Bot className="size-5" />}
+          title="No connected agents yet"
+          description="Connect the built-in synthetic customer-support reference agent or register an authorized HTTP / instrumented endpoint to begin evaluations."
+          action={
+            <>
+              <PrimaryLink href="/agents/connect">Connect first agent</PrimaryLink>
+              <SecondaryLink href="/system-status">Inspect system status</SecondaryLink>
+            </>
+          }
+        />
+      ) : (
+        <>
+          <MetricStrip
+            items={[
+              {
+                label: 'Connected Targets',
+                value: projects.length,
+                tone: 'cyan',
+                hint: `${projects.filter((p) => p.status !== 'paused').length} active for testing`,
+              },
+              {
+                label: 'Recorded Runs',
+                value: projects.reduce((sum, p) => sum + (p.total_runs ?? 0), 0) || allRuns.length,
+                hint: `${totalScenariosExecuted} scenarios executed`,
+              },
+              {
+                label: 'Mean Score',
+                value: meanScore !== null ? `${meanScore}/100` : '—',
+                tone: meanScore === null ? 'default' : meanScore >= 85 ? 'pass' : meanScore >= 65 ? 'warn' : 'critical',
+                hint: scoredRuns.length > 0 ? 'Deterministic formula v1.0.0' : 'Awaiting scored run',
+              },
+              {
+                label: 'Open Findings',
+                value: totalOpenFindings,
+                tone: totalOpenFindings > 0 ? 'warn' : 'pass',
+                hint: 'Linked to execution trace evidence',
+              },
+            ]}
+          />
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="space-y-6 lg:col-span-8">
+              <Panel
+                title="Deterministic score trajectory"
+                subtitle="Evaluated score progression across stored runs (0–100 scale)."
+              >
+                {fallbackChartData.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-[#6f8299]">
+                    Execute an evaluation run to plot deterministic score progression.
+                  </p>
+                ) : (
+                  <div className="h-60 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart
+                        data={fallbackChartData}
+                        margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id="scoreCyanFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#22d3ee" stopOpacity={0.28} />
+                            <stop offset="100%" stopColor="#22d3ee" stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid stroke="#1e2b3c" strokeDasharray="3 3" vertical={false} />
+                        <XAxis
+                          dataKey="date"
+                          stroke="#6f8299"
+                          fontSize={11}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <YAxis
+                          domain={[0, 100]}
+                          stroke="#6f8299"
+                          fontSize={11}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#0e141d',
+                            border: '1px solid #2d4057',
+                            borderRadius: '6px',
+                            color: '#eef3f9',
+                            fontSize: '12px',
+                          }}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="score"
+                          stroke="#22d3ee"
+                          strokeWidth={2}
+                          fill="url(#scoreCyanFill)"
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </Panel>
+
+              <Panel
+                title="Recent evaluation runs"
+                subtitle="Persisted runs ordered newest first with deterministic scores and report links."
+                actions={
+                  <Link
+                    href="/reports"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#22d3ee] hover:underline"
+                  >
+                    All reports
+                    <ArrowRight className="size-3.5" />
+                  </Link>
+                }
+                noPadding
+              >
+                {allRuns.length === 0 ? (
+                  <div className="p-6 text-sm text-[#98a8bc]">
+                    No evaluation runs have been started yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left text-sm">
+                      <thead className="border-b border-[#1e2b3c] bg-[#0a0f16] font-mono text-[11px] uppercase tracking-wider text-[#6f8299]">
+                        <tr>
+                          <th className="px-5 py-3">Agent</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3">Score</th>
+                          <th className="px-4 py-3">Findings</th>
+                          <th className="px-4 py-3">Started</th>
+                          <th className="px-5 py-3 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1e2b3c]">
+                        {allRuns.slice(0, 6).map((run) => (
+                          <tr
+                            key={run.id}
+                            className="transition-colors hover:bg-[#141d29]/60"
+                          >
+                            <td className="px-5 py-3.5 font-medium text-[#eef3f9]">
+                              {run.project_name || run.project_id}
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <StatusBadge status={run.status} />
+                            </td>
+                            <td
+                              className={`px-4 py-3.5 font-mono font-semibold tabular-nums ${scoreToneClass(
+                                run.score,
+                              )}`}
+                            >
+                              {typeof run.score === 'number' ? `${run.score}` : '—'}
+                            </td>
+                            <td className="px-4 py-3.5 font-mono text-xs text-[#cbd5e1] tabular-nums">
+                              {run.finding_count}
+                            </td>
+                            <td className="px-4 py-3.5 font-mono text-xs text-[#98a8bc] tabular-nums">
+                              {formatUtcDate(run.started_at)}
+                            </td>
+                            <td className="px-5 py-3.5 text-right">
+                              <Link
+                                href={
+                                  run.status === 'completed'
+                                    ? `/tests/${run.id}/report`
+                                    : `/tests/${run.id}`
+                                }
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded border border-[#2d4057] bg-[#141d29] px-3 py-1 font-mono text-xs font-medium text-[#eef3f9] transition-colors hover:border-[#22d3ee] hover:text-[#22d3ee]"
+                              >
+                                {run.status === 'completed' ? 'Report' : 'Live log'}
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Panel>
+            </div>
+
+            <div className="space-y-6 lg:col-span-4">
+              <Panel
+                title="Findings by severity"
+                subtitle="Distribution recorded across active evaluation runs."
+                actions={<ShieldAlert className="size-4 text-[#98a8bc]" />}
+              >
+                <div className="space-y-3.5">
+                  {(
+                    [
+                      { key: 'critical', label: 'Critical', bar: 'bg-rose-500', text: 'text-rose-300' },
+                      { key: 'high', label: 'High', bar: 'bg-rose-400', text: 'text-rose-300' },
+                      { key: 'medium', label: 'Medium', bar: 'bg-amber-400', text: 'text-amber-300' },
+                      { key: 'low', label: 'Low', bar: 'bg-sky-400', text: 'text-sky-300' },
+                    ] as const
+                  ).map((row) => {
+                    const count = severityCounts[row.key]
+                    const widthPct = count > 0 ? Math.max(8, Math.round((count / maxSeverityCount) * 100)) : 0
+                    return (
+                      <div key={row.key} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-[#cbd5e1]">{row.label}</span>
+                          <span className={`font-mono font-semibold tabular-nums ${row.text}`}>
+                            {count}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-sm bg-[#141d29]">
+                          <div
+                            className={`h-full transition-all ${row.bar}`}
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </Panel>
+
+              <Panel
+                title="Connected fleet"
+                subtitle="Target integrations and declared observability boundaries."
+                actions={
+                  <Link
+                    href="/agents"
+                    className="text-xs font-medium text-[#22d3ee] hover:underline"
+                  >
+                    Manage
+                  </Link>
+                }
+                noPadding
+              >
+                <div className="divide-y divide-[#1e2b3c]">
+                  {projects.slice(0, 5).map((agent) => (
+                    <div
+                      key={agent.id}
+                      className="flex flex-col gap-2.5 px-5 py-4 transition-colors hover:bg-[#141d29]/50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Link
+                            href={`/agents/${agent.id}`}
+                            className="truncate text-sm font-semibold text-[#eef3f9] hover:text-[#22d3ee]"
+                          >
+                            {agent.name}
+                          </Link>
+                          <p className="truncate font-mono text-[11px] text-[#6f8299]">
+                            {agent.integration_type || 'HTTP'}
+                          </p>
+                        </div>
+                        <StatusBadge status={agent.status || 'active'} />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <ObservabilityPill level={agent.observability_level} />
+                        <Link
+                          href={`/tests/new?projectId=${encodeURIComponent(agent.id)}`}
+                          className="font-mono text-xs font-medium text-[#22d3ee] hover:underline"
+                        >
+                          Run test →
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            </div>
+          </div>
+        </>
+      )}
     </div>
-
-    <section className="panel severity-panel" aria-labelledby="finding-breakdown-heading">
-      <div className="panel-heading"><div><h2 id="finding-breakdown-heading">Finding severity</h2><p>{demoMode ? 'Fixture findings from the latest sample runs' : 'Severity totals reported by the latest runs'}</p></div><Link href="/reports" className="inline-link">Review reports<ArrowRight size={14} /></Link></div>
-      {severityCountsAvailable ? <div className="severity-list">{severityValues.map((item) => <div className="severity-row" key={item.severity}><span className={`severity-label severity-${item.severity}`}>{item.severity}</span><div className="severity-track" aria-hidden="true"><span style={{ width: `${item.count ? Math.max(5, item.count / severityMaximum * 100) : 0}%` }} /></div><strong>{item.count}</strong></div>)}</div> : <div className="empty-inline"><CircleAlert size={18} /><p>Severity breakdown not reported</p><span>Connect an API response that includes severity counts to populate this panel.</span></div>}
-    </section>
-
-    <section className="agents-section">
-      <div className="section-heading"><div><h2>Connected agents</h2><p>Registered endpoints in this workspace</p></div><Link href="/agents" className="inline-link">View all agents<ArrowRight size={14} /></Link></div>
-      {projects.length ? <div className="table-frame"><table className="data-table"><thead><tr><th scope="col">Agent</th><th scope="col">Framework</th><th scope="col">Status</th><th scope="col">Latest score</th><th scope="col">Last evaluated</th><th scope="col"><span className="sr-only">Open agent</span></th></tr></thead><tbody>{projects.slice(0, 4).map((project) => <tr key={project.id}><td><Link className="agent-name-link" href={`/agents/${encodeURIComponent(project.id)}`}><span className="agent-avatar"><Bot size={15} /></span><span><strong>{project.name}</strong><small>{project.integration_type}</small></span></Link></td><td><span className="table-framework">{project.framework || 'Not reported'}</span></td><td><span className={`status-pill status-${project.status}`}><i />{project.status}</span></td><td><span className="score-cell">{project.last_run?.score == null ? '—' : `${project.last_run.score}`}<small>{project.last_run?.score == null ? 'no run' : '/ 100'}</small></span></td><td className="table-date">{project.last_run ? formatDate(project.last_run.started_at) : 'Not evaluated'}</td><td><Link href={`/agents/${encodeURIComponent(project.id)}`} className="table-open" aria-label={`Open ${project.name}`}><ArrowUpRight size={15} /></Link></td></tr>)}</tbody></table></div> : !demoMode && projectsLoading ? <div className="table-empty"><span className="skeleton skeleton-line" /><span className="skeleton skeleton-line" /><span className="skeleton skeleton-line" /></div> : <div className="empty-state"><span className="empty-icon"><Bot size={22} /></span><h3>No agents connected</h3><p>Connect an authorized agent endpoint to start gathering security evidence.</p><Link href="/agents/connect" className="button button-primary"><Plus size={15} />Connect first agent</Link></div>}
-    </section>
-    <div className="safety-note"><ShieldCheck size={15} /><span>Run evaluations only against systems you own or have explicit authorization to test.</span><Link href="/tests/new">Review scope<ArrowUpRight size={13} /></Link></div>
-  </div>
+  )
 }

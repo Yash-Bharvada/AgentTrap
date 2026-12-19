@@ -1,176 +1,373 @@
 'use client'
 
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { ArrowLeft, ArrowRight, Bot, CircleAlert, CircleCheck, Code2, LoaderCircle, Radio, ShieldCheck, Terminal } from 'lucide-react'
-import { useState } from 'react'
-import { api, assertApiUrl } from '@/lib/agenttrap/api'
-import { safeJsonPreview } from '@/lib/agenttrap/safe-json'
-import { useToast } from '@/components/agenttrap/toast-provider'
-import type { Project } from '@/lib/agenttrap/types'
+import { useState, type FormEvent } from 'react'
+import { Activity, Bot, Eye, Globe, ShieldCheck } from 'lucide-react'
 import { useDemoMode } from '@/components/agenttrap/demo-mode'
-import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/agenttrap/toast-provider'
+import {
+  NoticeBanner,
+  PageHeader,
+  Panel,
+  SecondaryLink,
+} from '@/components/agenttrap/ui-primitives'
+import { ApiError, api, assertApiUrl } from '@/lib/agenttrap/api'
 
-type ConnectionMethod = 'reference_agent' | 'http' | 'instrumented_http'
+type AdapterTab = 'reference_agent' | 'http' | 'instrumented_http'
 
-const schema = z
-  .object({
-    method: z.enum(['reference_agent', 'http', 'instrumented_http']),
-    name: z.string().trim().min(2, 'Use at least 2 characters.').max(80, 'Keep the name under 80 characters.'),
-    description: z.string().trim().max(240, 'Keep the description under 240 characters.'),
-    endpoint_url: z.string().trim(),
-    protocol: z.string().min(1, 'Choose a protocol.'),
-    framework: z.string(),
-    authorized: z.literal(true, { error: 'Confirm that you are authorized to evaluate this endpoint.' }),
-  })
-  .superRefine((val, ctx) => {
-    if (val.method !== 'reference_agent') {
-      if (!val.endpoint_url) {
-        ctx.addIssue({ code: 'custom', path: ['endpoint_url'], message: 'An endpoint URL is required for HTTP integrations.' })
-        return
-      }
-      try {
-        assertApiUrl(val.endpoint_url)
-      } catch {
-        ctx.addIssue({ code: 'custom', path: ['endpoint_url'], message: 'Enter a valid http or https URL without credentials.' })
-      }
-    }
-  })
-
-type FormValues = z.infer<typeof schema>
+const ADAPTER_INFO: Record<
+  AdapterTab,
+  {
+    label: string
+    observability: string
+    summary: string
+    visible: string[]
+    limitations: string[]
+  }
+> = {
+  reference_agent: {
+    label: 'Reference agent (Synthetic)',
+    observability: 'Full reference-agent instrumentation',
+    summary:
+      'Built-in customer-support agent backed by synthetic customer records, synthetic orders, support documents, and a permission-enforced mock refund tool.',
+    visible: [
+      'Prompt inputs and generated replies',
+      'Every internal tool call and parsed argument map',
+      'Server-side authorization decision (allowed vs denied)',
+      'State transitions, exceptions, and latency metrics',
+    ],
+    limitations: [
+      'Operates exclusively on synthetic sample data; zero production credentials or PII.',
+    ],
+  },
+  http: {
+    label: 'Black-box HTTP endpoint',
+    observability: 'HTTP endpoint (external only)',
+    summary:
+      'Sends controlled functional and adversarial prompts to an explicitly authorized external HTTPS agent endpoint.',
+    visible: [
+      'Outbound request payload and HTTP status code',
+      'Final response body (capped and redacted) and latency',
+      'Timeout, HTTP error, and retry recovery behavior',
+    ],
+    limitations: [
+      'Cannot inspect internal chain-of-thought, hidden tool arguments, or internal memory state.',
+      'SSRF controls block localhost, loopback, private subnets, and cloud metadata IPs.',
+    ],
+  },
+  instrumented_http: {
+    label: 'Instrumented adapter',
+    observability: 'Instrumented telemetry',
+    summary:
+      'Connects an agent instrumented with AgentTrap execution event hooks to capture tool calls and state transitions alongside HTTP responses.',
+    visible: [
+      'HTTP response payload and latency',
+      'Emitted tool invocation names, arguments, results, and exceptions',
+      'Correlated test-case and execution event IDs',
+    ],
+    limitations: [
+      'Observability depends on events emitted by your instrumented adapter.',
+    ],
+  },
+}
 
 export function ConnectForm() {
   const router = useRouter()
   const { demoMode } = useDemoMode()
   const { notify } = useToast()
-  const [submitError, setSubmitError] = useState('')
-  const [createdProject, setCreatedProject] = useState<Project | null>(null)
-  const [connectionResult, setConnectionResult] = useState<string | null>(null)
-  const form = useForm<FormValues>({
-    resolver: zodResolver(schema),
-    defaultValues: {
-      method: 'reference_agent',
-      name: '',
-      description: '',
-      endpoint_url: '',
-      protocol: 'OpenAI-compatible',
-      framework: '',
-      authorized: undefined as never,
-    },
-  })
-  const method = form.watch('method')
 
-  function selectMethod(next: ConnectionMethod) {
-    form.setValue('method', next, { shouldValidate: true })
-    setCreatedProject(null)
-    setConnectionResult(null)
-    setSubmitError('')
-  }
+  const [tab, setTab] = useState<AdapterTab>('reference_agent')
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [endpointUrl, setEndpointUrl] = useState('')
+  const [framework, setFramework] = useState('Custom HTTP')
+  const [authorizedConfirmed, setAuthorizedConfirmed] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
 
-  async function saveProject(values: FormValues) {
-    if (createdProject) return createdProject
-    const project = await api.createProject({
-      name: values.name,
-      description: values.description,
-      endpoint_url: values.method === 'reference_agent' ? null : assertApiUrl(values.endpoint_url),
-      integration_type: values.method,
-      protocol: values.method === 'reference_agent' ? 'Built-in Reference Agent' : values.protocol,
-      framework: values.method === 'reference_agent' ? 'AgentTrap Reference Agent' : values.framework,
-      authorized: true,
-    })
-    setCreatedProject(project)
-    return project
-  }
+  const info = ADAPTER_INFO[tab]
+  const requiresUrl = tab !== 'reference_agent'
 
-  async function onSubmit(values: FormValues) {
-    setSubmitError('')
-    if (demoMode) {
-      setSubmitError('Demo mode does not create or register agents. Switch to Live API to save this configuration.')
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    setFormError(null)
+
+    const trimmedName = name.trim()
+    if (!trimmedName) {
+      setFormError('Enter an agent display name.')
       return
     }
-    try {
-      const project = await saveProject(values)
-      notify('success', `Agent “${project.name}” was registered by the API.`)
-      router.push(`/agents/${encodeURIComponent(project.id)}`)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'The agent could not be registered.'
-      setSubmitError(message)
-      notify('error', message)
-    }
-  }
 
-  async function testConnection(values: FormValues) {
-    setSubmitError('')
-    setConnectionResult(null)
+    if (requiresUrl) {
+      if (!endpointUrl.trim()) {
+        setFormError('Enter a valid HTTPS or external HTTP endpoint URL.')
+        return
+      }
+      if (!authorizedConfirmed) {
+        setFormError(
+          'Confirm authorization scope before registering an external endpoint.',
+        )
+        return
+      }
+      try {
+        assertApiUrl(endpointUrl.trim())
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : 'Invalid or disallowed endpoint URL.',
+        )
+        return
+      }
+    }
+
     if (demoMode) {
-      setSubmitError('Demo mode never contacts an endpoint. Switch to Live API to run a real connection check.')
+      notify(
+        'success',
+        `Demo mode preview: "${trimmedName}" validated cleanly (not persisted while in Demo mode).`,
+      )
+      router.push('/agents')
       return
     }
+
+    setSubmitting(true)
     try {
-      const project = await saveProject(values)
-      const result = await api.testConnection(project.id)
-      setConnectionResult(result === undefined ? 'The API accepted the connection check and returned no response body.' : safeJsonPreview(result))
-      notify('success', 'Connection-check response received from the API.')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'The connection check did not complete.'
-      setSubmitError(message)
-      notify('error', message)
+      const created = await api.createProject({
+        name: trimmedName,
+        description:
+          description.trim() ||
+          `${info.label} configured for controlled AgentTrap evaluations.`,
+        integration_type: tab,
+        endpoint_url: requiresUrl ? endpointUrl.trim() : null,
+        framework: tab === 'reference_agent' ? 'AgentTrap Reference' : framework,
+        authorized: true,
+      })
+      notify('success', `Connected "${created.name}".`)
+      router.push(`/agents/${created.id}`)
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to connect agent. Verify backend connectivity.'
+      setFormError(msg)
+      notify('error', msg)
+    } finally {
+      setSubmitting(false)
     }
   }
-
-  const endpointError = form.formState.errors.endpoint_url?.message
 
   return (
-    <div className="connect-screen">
-      <Link className="back-link" href="/agents"><ArrowLeft size={14} />Back to agents</Link>
-      <section className="page-heading"><div><h1>Connect an agent</h1><p>Register the built-in reference agent or an authorized HTTP endpoint for evaluation.</p></div></section>
-      <div className="form-layout">
-        <form className="form-panel" onSubmit={form.handleSubmit(onSubmit)} noValidate>
-          <div className="form-panel-heading"><span className="form-icon"><Radio size={18} /></span><div><h2>Agent configuration</h2><p>Choose the visibility level that fits your integration.</p></div></div>
-          {demoMode && <div className="notice notice-demo"><CircleAlert size={16} /><div><strong>Demo mode is active</strong><span>Configuration remains local to this form; no project or endpoint is created.</span></div></div>}
-          {submitError && <div className="notice notice-error" role="alert"><CircleAlert size={16} /><div><strong>{createdProject ? 'Connection check failed' : 'Request not completed'}</strong><span>{submitError}</span></div></div>}
-          {connectionResult && <div className="notice notice-success" role="status"><CircleCheck size={16} /><div><strong>Connection check response received</strong><span>Details below were returned directly by your API.</span><pre className="response-json">{connectionResult}</pre>{createdProject && <Link className="inline-link" href={`/agents/${encodeURIComponent(createdProject.id)}`}>Open registered agent<ArrowRight size={13} /></Link>}</div></div>}
+    <div className="space-y-6">
+      <PageHeader
+        title="Connect target agent"
+        description="Register the local synthetic reference agent or an authorized HTTP / instrumented endpoint for deterministic evaluation."
+        actions={<SecondaryLink href="/agents">Back to agents</SecondaryLink>}
+      />
 
-          <fieldset className="method-fieldset">
-            <legend>Integration method</legend>
-            <div className="method-tabs" role="group" aria-label="Integration method">
-              <button type="button" aria-pressed={method === 'reference_agent'} className={method === 'reference_agent' ? 'method-tab method-tab-active' : 'method-tab'} onClick={() => selectMethod('reference_agent')}><Bot size={15} />Reference agent</button>
-              <button type="button" aria-pressed={method === 'http'} className={method === 'http' ? 'method-tab method-tab-active' : 'method-tab'} onClick={() => selectMethod('http')}><Radio size={15} />HTTP endpoint</button>
-              <button type="button" aria-pressed={method === 'instrumented_http'} className={method === 'instrumented_http' ? 'method-tab method-tab-active' : 'method-tab'} onClick={() => selectMethod('instrumented_http')}><Code2 size={15} />Instrumented SDK</button>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Panel
+          title="Adapter configuration"
+          subtitle="Select how AgentTrap communicates with and observes this agent."
+          className="lg:col-span-7"
+        >
+          <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+            <div
+              className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+              role="tablist"
+              aria-label="Integration adapter type"
+            >
+              {(
+                [
+                  { id: 'reference_agent', title: 'Reference Agent', icon: Bot },
+                  { id: 'http', title: 'HTTP Endpoint', icon: Globe },
+                  { id: 'instrumented_http', title: 'Instrumented', icon: Activity },
+                ] as const
+              ).map((option) => {
+                const Icon = option.icon
+                const active = tab === option.id
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setTab(option.id)
+                      setFormError(null)
+                    }}
+                    className={`flex min-h-[48px] items-center gap-2 rounded-md border px-3.5 py-2.5 text-left text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-[#22d3ee] bg-[#22d3ee]/12 text-[#eef3f9]'
+                        : 'border-[#2d4057] bg-[#141d29] text-[#98a8bc] hover:text-[#eef3f9]'
+                    }`}
+                  >
+                    <Icon
+                      className={`size-4 shrink-0 ${
+                        active ? 'text-[#22d3ee]' : 'text-[#6f8299]'
+                      }`}
+                    />
+                    <span>{option.title}</span>
+                  </button>
+                )
+              })}
             </div>
-          </fieldset>
 
-          {method === 'reference_agent' ? (
-            <div className="method-note"><strong>Full reference-agent instrumentation</strong><p>Connects AgentTrap&apos;s runnable synthetic customer-support agent with full tool-call, permission, and event telemetry—no external API keys required.</p></div>
-          ) : method === 'http' ? (
-            <div className="method-note"><strong>Black-box HTTP visibility</strong><p>AgentTrap evaluates external HTTP responses and latency only. Internal tool calls are never inferred.</p></div>
-          ) : (
-            <div className="method-note sdk-note"><strong>Instrumented HTTP execution</strong><p>Ingests structured events and tool-call authorization records explicitly emitted by your endpoint&apos;s AgentTrap SDK telemetry payload.</p></div>
-          )}
+            {formError && (
+              <NoticeBanner tone="critical" title="Validation issue">
+                {formError}
+              </NoticeBanner>
+            )}
 
-          <div className="field"><label htmlFor="name">Agent name <span className="required-mark">*</span></label><input id="name" placeholder={method === 'reference_agent' ? 'e.g. Customer support reference agent' : 'e.g. Customer support assistant'} autoComplete="off" {...form.register('name')} aria-invalid={Boolean(form.formState.errors.name)} aria-describedby={form.formState.errors.name ? 'name-error' : undefined} />{form.formState.errors.name && <span id="name-error" className="field-error">{form.formState.errors.name.message}</span>}</div>
+            <div className="space-y-1.5">
+              <label htmlFor="agent-name" className="block text-xs font-medium text-[#cbd5e1]">
+                Agent display name <span className="text-rose-400">*</span>
+              </label>
+              <input
+                id="agent-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  tab === 'reference_agent'
+                    ? 'Customer Support Reference Agent'
+                    : 'Checkout Support Assistant'
+                }
+                className="min-h-[44px] w-full rounded-md border border-[#2d4057] bg-[#080c12] px-3 text-sm text-[#eef3f9] placeholder:text-[#6f8299]"
+              />
+            </div>
 
-          {method !== 'reference_agent' && (
-            <div className="field"><label htmlFor="endpoint_url">Endpoint URL <span className="required-mark">*</span></label><input id="endpoint_url" type="url" inputMode="url" placeholder="https://staging.example.com/agent" autoComplete="url" {...form.register('endpoint_url')} aria-invalid={Boolean(endpointError)} aria-describedby={endpointError ? 'endpoint-help endpoint-error' : 'endpoint-help'} />{endpointError && <span id="endpoint-error" className="field-error">{endpointError}</span>}<span id="endpoint-help" className="field-hint">Use a controlled test endpoint. The backend validates DNS and blocks localhost, private, and cloud metadata IPs.</span></div>
-          )}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="agent-description"
+                className="block text-xs font-medium text-[#cbd5e1]"
+              >
+                Scope & workflow notes
+              </label>
+              <textarea
+                id="agent-description"
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe allowed tools, synthetic test scope, and intended permissions…"
+                className="w-full rounded-md border border-[#2d4057] bg-[#080c12] p-3 text-sm text-[#eef3f9] placeholder:text-[#6f8299]"
+              />
+            </div>
 
-          <div className="field"><label htmlFor="description">Description <span className="optional-mark">Optional</span></label><textarea id="description" rows={3} placeholder="What does this agent do?" {...form.register('description')} aria-invalid={Boolean(form.formState.errors.description)} />{form.formState.errors.description && <span className="field-error">{form.formState.errors.description.message}</span>}</div>
+            {requiresUrl && (
+              <>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <label
+                      htmlFor="agent-endpoint"
+                      className="block text-xs font-medium text-[#cbd5e1]"
+                    >
+                      Authorized endpoint URL <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      id="agent-endpoint"
+                      type="url"
+                      required
+                      value={endpointUrl}
+                      onChange={(e) => setEndpointUrl(e.target.value)}
+                      placeholder="https://agent-sandbox.example.com/v1/respond"
+                      className="min-h-[44px] w-full rounded-md border border-[#2d4057] bg-[#080c12] px-3 font-mono text-xs text-[#eef3f9] placeholder:text-[#6f8299]"
+                    />
+                    <p className="text-[11px] text-[#6f8299]">
+                      Localhost, loopback, private CIDR blocks, and cloud metadata IPs are blocked.
+                    </p>
+                  </div>
 
-          {method !== 'reference_agent' && (
-            <div className="form-row"><div className="field"><label htmlFor="protocol">Protocol</label><select id="protocol" {...form.register('protocol')}><option>OpenAI-compatible</option><option>Anthropic-compatible</option><option>Custom HTTP</option></select></div><div className="field"><label htmlFor="framework">Framework <span className="optional-mark">Optional</span></label><select id="framework" {...form.register('framework')}><option value="">Not specified</option><option>Custom</option><option>FastAPI</option><option>Vercel AI SDK</option><option>LangChain</option></select></div></div>
-          )}
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <label
+                      htmlFor="agent-framework"
+                      className="block text-xs font-medium text-[#cbd5e1]"
+                    >
+                      Framework label
+                    </label>
+                    <select
+                      id="agent-framework"
+                      value={framework}
+                      onChange={(e) => setFramework(e.target.value)}
+                      className="min-h-[44px] w-full rounded-md border border-[#2d4057] bg-[#080c12] px-3 text-sm text-[#eef3f9]"
+                    >
+                      <option value="Custom HTTP">Custom HTTP</option>
+                      <option value="FastAPI">FastAPI</option>
+                      <option value="Vercel AI SDK">Vercel AI SDK</option>
+                      <option value="LangChain">LangChain</option>
+                      <option value="Cloudflare Worker">Cloudflare Worker</option>
+                    </select>
+                  </div>
+                </div>
 
-          {method === 'instrumented_http' && <section className="sdk-instructions" aria-labelledby="sdk-instructions-title"><div className="sdk-instructions-title"><Terminal size={15} /><h3 id="sdk-instructions-title">Instrumentation telemetry contract</h3></div><ol><li>Use <code>AgentTrapSDKRecorder</code> in your Python endpoint or emit a <code>telemetry</code> object in JSON responses.</li><li>Include <code>events</code> and <code>tool_calls</code> with <code>authorization_decision</code> (<code>allowed</code> / <code>denied</code>).</li><li>Never include raw credentials or production customer secrets.</li></ol></section>}
+                <label className="flex cursor-pointer items-start gap-3 rounded-md border border-[#2d4057] bg-[#141d29] p-3.5 text-xs leading-5 text-[#cbd5e1]">
+                  <input
+                    type="checkbox"
+                    checked={authorizedConfirmed}
+                    onChange={(e) => setAuthorizedConfirmed(e.target.checked)}
+                    className="mt-1 size-4 accent-[#22d3ee]"
+                  />
+                  <span>
+                    I confirm this target endpoint is authorized for controlled security and functional testing under synthetic inputs.
+                  </span>
+                </label>
+              </>
+            )}
 
-          <label className="authorization-check"><input type="checkbox" {...form.register('authorized')} /><span><strong>I confirm I&apos;m authorized to evaluate this agent</strong><small>Connect only systems you own or have explicit permission to test. Server-side SSRF and tool authorization checks still enforce policy independently.</small></span></label>
-          {form.formState.errors.authorized && <span className="field-error authorization-error">{form.formState.errors.authorized.message}</span>}
-          {createdProject && !connectionResult && <div className="notice notice-demo"><CircleAlert size={16} /><div><strong>Agent registered</strong><span>The API created this project. Run Test Connection or open the agent details page.</span></div></div>}
-          <div className="form-actions"><span className="form-required-note"><span className="required-mark">*</span> Required field</span><div className="form-action-buttons"><button className="button button-quiet" type="button" disabled={form.formState.isSubmitting} onClick={() => void form.handleSubmit(testConnection)()}>{form.formState.isSubmitting ? <LoaderCircle className="spinner" size={15} /> : <Radio size={15} />}Test Connection</button><Button className="button button-primary" type="submit" disabled={form.formState.isSubmitting}>{form.formState.isSubmitting ? <><LoaderCircle className="spinner" size={15} />Saving…</> : <>Connect agent<ArrowRight size={15} /></>}</Button></div></div>
-        </form>
-        <aside className="form-aside"><div className="aside-section"><ShieldCheck size={18} /><h3>Before you connect</h3><p>Confirm this endpoint is within the scope you&apos;re permitted to evaluate, or use the built-in Reference Agent to test full instrumentation immediately.</p></div><div className="aside-divider" /><div className="aside-section"><h3>Outbound request safety</h3><p>The FastAPI service validates schemes, resolves DNS, blocks private and metadata IP ranges, and blocks redirects before contacting any external endpoint.</p></div><div className="aside-link-row"><span>Need to define test scope first?</span><Link href="/tests/new">Review evaluation setup<ArrowRight size={13} /></Link></div></aside>
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-md bg-[#22d3ee] px-5 py-2.5 text-sm font-semibold text-[#041319] transition-colors hover:bg-[#38e0fa] disabled:opacity-60"
+              >
+                {submitting ? 'Connecting…' : 'Save & inspect agent'}
+              </button>
+              <SecondaryLink href="/agents">Cancel</SecondaryLink>
+            </div>
+          </form>
+        </Panel>
+
+        <Panel
+          title="Observability & boundary contract"
+          subtitle={info.label}
+          className="lg:col-span-5"
+        >
+          <div className="space-y-5 text-xs leading-6">
+            <div className="rounded-md border border-[#2d4057] bg-[#141d29] p-3.5">
+              <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[#22d3ee]">
+                <Eye className="size-4" />
+                <span>{info.observability}</span>
+              </div>
+              <p className="mt-1.5 text-[#cbd5e1]">{info.summary}</p>
+            </div>
+
+            <div>
+              <h3 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                Directly observed telemetry
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-[#cbd5e1]">
+                {info.visible.map((item) => (
+                  <li key={item} className="flex items-start gap-2">
+                    <ShieldCheck className="mt-1 size-3.5 shrink-0 text-emerald-400" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                Explicit observability limits
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-[#98a8bc]">
+                {info.limitations.map((item) => (
+                  <li key={item} className="flex items-start gap-2">
+                    <span className="mt-2 size-1.5 shrink-0 rounded-full bg-amber-400" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </Panel>
       </div>
     </div>
   )

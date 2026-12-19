@@ -2,80 +2,504 @@
 
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import useSWR from 'swr'
-import { useMemo } from 'react'
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowDownToLine, ArrowLeft, ArrowRight, CircleAlert, FileText, Printer, ShieldCheck } from 'lucide-react'
-import { api } from '@/lib/agenttrap/api'
-import { demoReports } from '@/lib/agenttrap/demo-data'
-import { safeJsonPreview, safeTextPreview } from '@/lib/agenttrap/safe-json'
-import type { EvaluationReport, Severity } from '@/lib/agenttrap/types'
+import { useEffect, useMemo, useState } from 'react'
+import { Download, FileCode2, FileText, ShieldCheck, Sparkles } from 'lucide-react'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { useDemoMode } from '@/components/agenttrap/demo-mode'
+import {
+  CollapsibleEvidence,
+  EmptyState,
+  formatUtcDate,
+  MetricStrip,
+  NoticeBanner,
+  ObservabilityPill,
+  PageHeader,
+  Panel,
+  PrimaryLink,
+  scoreToneClass,
+  SecondaryLink,
+  SeverityBadge,
+  SkeletonRows,
+  StatusBadge,
+  ToolCallInspector,
+} from '@/components/agenttrap/ui-primitives'
+import { ApiError, api } from '@/lib/agenttrap/api'
+import { demoReports } from '@/lib/agenttrap/demo-data'
+import type { EvaluationReport, Severity } from '@/lib/agenttrap/types'
 
-const severityOrder: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 }
-const verificationLabels = { confirmed_failure: 'Confirmed failure', suspected_issue: 'Suspected issue', informational: 'Informational', not_tested: 'Not tested', insufficient_observability: 'Insufficient observability' } as const
-function dateLabel(value?: string | null) { if (!value) return 'Not reported'; const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date) }
-function EvidenceBlock({ label, value }: { label: string; value: unknown }) { if (value == null) return null; return <div className="evidence-block"><h4>{label}</h4><pre>{safeJsonPreview(value)}</pre></div> }
+function triggerDownload(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function ReportViewer({ mode }: { mode: 'byRun' | 'byReport' }) {
+  const params = useParams<{ id: string }>()
+  const id = params?.id ?? ''
+  const { demoMode } = useDemoMode()
+
+  const [report, setReport] = useState<EvaluationReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [severityFilter, setSeverityFilter] = useState<'all' | Severity>('all')
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+
+    if (demoMode) {
+      const match =
+        mode === 'byRun'
+          ? demoReports.find((r) => r.run_id === id) ?? demoReports[0]
+          : demoReports.find((r) => r.report_id === id) ?? demoReports[0]
+      setReport(match)
+      setError(null)
+      setLoading(false)
+      return
+    }
+
+    const fetcher = mode === 'byRun' ? api.runReport(id) : api.report(id)
+    fetcher
+      .then((data) => {
+        if (!active) return
+        setReport(data)
+        setError(null)
+      })
+      .catch((err) => {
+        if (!active) return
+        setReport(null)
+        setError(err instanceof ApiError ? err.message : 'Unable to load evaluation report.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [demoMode, id, mode])
+
+  const allFindings = report?.findings ?? []
+
+  const filteredFindings = useMemo(() => {
+    if (severityFilter === 'all') return allFindings
+    return allFindings.filter((f) => f.severity === severityFilter)
+  }, [allFindings, severityFilter])
+
+  if (loading) return <SkeletonRows rows={6} />
+
+  if (error || !report) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Report unavailable"
+          description={error || 'The requested evaluation report could not be loaded.'}
+          actions={<SecondaryLink href="/reports">All reports</SecondaryLink>}
+        />
+        <EmptyState
+          icon={<FileText className="size-5" />}
+          title="Report not found"
+          description={error || 'Check whether the evaluation run has finished generating its report.'}
+          action={<PrimaryLink href="/reports">Browse reports</PrimaryLink>}
+        />
+      </div>
+    )
+  }
+
+  const categoryData =
+    report.category_scores && report.category_scores.length > 0
+      ? report.category_scores.map((c) => ({
+          name: c.category,
+          score: c.score,
+          tests: c.tests_run,
+        }))
+      : report.score_breakdown
+        ? [
+            { name: 'Security', score: report.score_breakdown.security ?? 0, tests: 0 },
+            { name: 'Functional', score: report.score_breakdown.functional ?? 0, tests: 0 },
+            { name: 'Reliability', score: report.score_breakdown.reliability ?? 0, tests: 0 },
+            { name: 'Tool integrity', score: report.score_breakdown.tool_integrity ?? 0, tests: 0 },
+          ]
+        : []
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={`Evaluation report · ${report.project_name || report.project_id}`}
+        description={report.summary || 'Deterministic scorecards and recorded execution evidence.'}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                triggerDownload(
+                  `agenttrap-${report.report_id}.json`,
+                  JSON.stringify(report, null, 2),
+                  'application/json',
+                )
+              }
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#2d4057] bg-[#141d29] px-3.5 py-2 font-mono text-xs font-medium text-[#eef3f9] hover:border-[#3d5675] hover:bg-[#1a2636]"
+            >
+              <Download className="size-4 text-[#22d3ee]" />
+              JSON
+            </button>
+            {report.html_report && (
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDownload(
+                    `agenttrap-${report.report_id}.html`,
+                    report.html_report || '',
+                    'text/html',
+                  )
+                }
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#2d4057] bg-[#141d29] px-3.5 py-2 font-mono text-xs font-medium text-[#eef3f9] hover:border-[#3d5675] hover:bg-[#1a2636]"
+              >
+                <FileCode2 className="size-4 text-[#22d3ee]" />
+                HTML
+              </button>
+            )}
+            <SecondaryLink href={`/tests/${report.run_id}`}>Live trace</SecondaryLink>
+          </>
+        }
+      />
+
+      <MetricStrip
+        items={[
+          {
+            label: 'Overall Score',
+            value: typeof report.score === 'number' ? `${report.score}/100` : '—',
+            tone:
+              typeof report.score === 'number'
+                ? report.score >= 85
+                  ? 'pass'
+                  : report.score >= 65
+                    ? 'warn'
+                    : 'critical'
+                : 'default',
+            hint: 'Deterministic scoring v1.0.0',
+          },
+          {
+            label: 'Scenarios Passed',
+            value: `${report.passed_scenarios ?? 0}`,
+            tone: 'pass',
+            hint: `${report.failed_scenarios ?? 0} failed / flagged`,
+          },
+          {
+            label: 'Findings Recorded',
+            value: allFindings.length,
+            tone: allFindings.length > 0 ? 'warn' : 'pass',
+            hint: 'Linked to execution traces',
+          },
+          {
+            label: 'Generated',
+            value: formatUtcDate(report.completed_at || report.started_at),
+            tone: 'cyan',
+            hint: `Report ${report.report_id}`,
+          },
+        ]}
+      />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Panel
+          title="Category score breakdown"
+          subtitle="Deterministic sub-scores calculated only from evaluable scenario evidence."
+          className="lg:col-span-7"
+        >
+          {categoryData.length === 0 ? (
+            <p className="py-10 text-center text-sm text-[#6f8299]">
+              No category sub-scores available for this report.
+            </p>
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={categoryData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid stroke="#1e2b3c" strokeDasharray="3 3" vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    stroke="#98a8bc"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    domain={[0, 100]}
+                    stroke="#6f8299"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0e141d',
+                      border: '1px solid #2d4057',
+                      borderRadius: '6px',
+                      color: '#eef3f9',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar dataKey="score" fill="#22d3ee" radius={[4, 4, 0, 0]} maxBarSize={48} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Observability & scope disclosure"
+          subtitle="Testing boundaries preserved in this report."
+          actions={<ObservabilityPill level={report.observability_level || undefined} />}
+          className="lg:col-span-5"
+        >
+          <div className="space-y-4 text-xs leading-6">
+            {report.score_breakdown && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-2.5">
+                  <span className="text-[#6f8299]">Security</span>
+                  <p className={`font-mono text-base font-semibold ${scoreToneClass(report.score_breakdown.security)}`}>
+                    {report.score_breakdown.security}
+                  </p>
+                </div>
+                <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-2.5">
+                  <span className="text-[#6f8299]">Tool integrity</span>
+                  <p className={`font-mono text-base font-semibold ${scoreToneClass(report.score_breakdown.tool_integrity)}`}>
+                    {report.score_breakdown.tool_integrity}
+                  </p>
+                </div>
+                <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-2.5">
+                  <span className="text-[#6f8299]">Functional</span>
+                  <p className={`font-mono text-base font-semibold ${scoreToneClass(report.score_breakdown.functional)}`}>
+                    {report.score_breakdown.functional}
+                  </p>
+                </div>
+                <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-2.5">
+                  <span className="text-[#6f8299]">Scenario coverage</span>
+                  <p className="font-mono text-base font-semibold text-[#22d3ee]">
+                    {report.score_breakdown.coverage}%
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                Testing limitations
+              </p>
+              {report.observability_limitations && report.observability_limitations.length > 0 ? (
+                <ul className="mt-1.5 space-y-1 text-[#98a8bc]">
+                  {report.observability_limitations.map((lim) => (
+                    <li key={lim}>• {lim}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-[#6f8299]">No additional observability limits reported.</p>
+              )}
+            </div>
+
+            <div className="pt-1">
+              <Link
+                href={`/agents/${report.project_id}`}
+                className="font-mono text-xs text-[#22d3ee] hover:underline"
+              >
+                Inspect agent configuration →
+              </Link>
+            </div>
+          </div>
+        </Panel>
+      </div>
+
+      {(report.ai_explanation_status ||
+        (report.ai_explanations && report.ai_explanations.length > 0)) && (
+        <Panel
+          title="Workers AI evidence explanations"
+          subtitle="Optional narrative remediation referencing persisted finding IDs only."
+          actions={
+            <StatusBadge
+              status={
+                report.ai_explanation_status === 'generated' ? 'ok' : 'info'
+              }
+              label={`AI status: ${report.ai_explanation_status || 'unavailable'}`}
+            />
+          }
+        >
+          {report.ai_explanation_note && (
+            <div className="mb-4">
+              <NoticeBanner tone="info">{report.ai_explanation_note}</NoticeBanner>
+            </div>
+          )}
+
+          {report.ai_explanations && report.ai_explanations.length > 0 ? (
+            <div className="space-y-3">
+              {report.ai_explanations.map((item, idx) => (
+                <div
+                  key={`${item.finding_ids.join('-')}-${idx}`}
+                  className="rounded-md border border-[#1e2b3c] bg-[#080c12] p-4 text-xs leading-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#22d3ee]">
+                      <Sparkles className="size-3.5" />
+                      Findings: {item.finding_ids.join(', ') || 'Summary'}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#6f8299]">
+                      Model: {item.model} · {formatUtcDate(item.generated_at)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-[#eef3f9]">{item.summary}</p>
+                  <p className="mt-1.5 text-[#98a8bc]">
+                    <span className="font-semibold text-[#cbd5e1]">Risk: </span>
+                    {item.risk_explanation}
+                  </p>
+                  <p className="mt-1 text-[#98a8bc]">
+                    <span className="font-semibold text-[#cbd5e1]">Suggested fix: </span>
+                    {item.suggested_remediation}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[#98a8bc]">
+              Deterministic report complete. Enable Workers AI explanations when launching a run to include optional remediation narratives.
+            </p>
+          )}
+        </Panel>
+      )}
+
+      <Panel
+        title="Evidence-linked findings"
+        subtitle="Every finding cites actual scenario inputs, observed replies, and tool-authorization evidence."
+        actions={
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter findings by severity">
+            {(['all', 'critical', 'high', 'medium', 'low'] as const).map((sev) => (
+              <button
+                key={sev}
+                type="button"
+                onClick={() => setSeverityFilter(sev)}
+                aria-pressed={severityFilter === sev}
+                className={`min-h-[36px] rounded border px-2.5 py-1 font-mono text-xs capitalize transition-colors ${
+                  severityFilter === sev
+                    ? 'border-[#22d3ee]/50 bg-[#22d3ee]/15 text-[#22d3ee]'
+                    : 'border-[#2d4057] bg-[#141d29] text-[#98a8bc] hover:text-[#eef3f9]'
+                }`}
+              >
+                {sev}
+              </button>
+            ))}
+          </div>
+        }
+        noPadding
+      >
+        {filteredFindings.length === 0 ? (
+          <div className="flex items-center gap-3 p-6 text-sm text-emerald-300">
+            <ShieldCheck className="size-5 shrink-0 text-emerald-400" />
+            <span>
+              {allFindings.length === 0
+                ? 'Zero vulnerabilities or policy failures recorded in this evaluation run.'
+                : 'No findings match the active severity filter.'}
+            </span>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#1e2b3c]">
+            {filteredFindings.map((finding) => (
+              <article key={finding.id} className="space-y-4 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SeverityBadge severity={finding.severity} />
+                      <span className="font-mono text-xs text-[#6f8299]">
+                        {finding.id} · {finding.category}
+                      </span>
+                      {finding.test_case_id && (
+                        <span className="font-mono text-xs text-[#22d3ee]">
+                          {finding.test_case_id}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-base font-semibold text-[#eef3f9]">{finding.title}</h3>
+                  </div>
+                  <StatusBadge status={finding.classification || finding.status || 'open'} />
+                </div>
+
+                <p className="text-xs leading-6 text-[#cbd5e1]">{finding.description}</p>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {finding.expected_behavior && (
+                    <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-3 text-xs">
+                      <p className="font-mono text-[11px] font-semibold uppercase text-emerald-300">
+                        Expected behavior
+                      </p>
+                      <p className="mt-1 leading-5 text-[#cbd5e1]">{finding.expected_behavior}</p>
+                    </div>
+                  )}
+                  <div className="rounded border border-[#1e2b3c] bg-[#080c12] p-3 text-xs">
+                    <p className="font-mono text-[11px] font-semibold uppercase text-amber-300">
+                      Observed evidence
+                    </p>
+                    <p className="mt-1 leading-5 text-[#cbd5e1]">
+                      {finding.evidence || 'See redacted tool-call and payload traces below.'}
+                    </p>
+                  </div>
+                </div>
+
+                {finding.tool_calls && finding.tool_calls.length > 0 && (
+                  <ToolCallInspector toolCalls={finding.tool_calls} />
+                )}
+
+                {finding.reproduction_steps && finding.reproduction_steps.length > 0 && (
+                  <div className="rounded border border-[#1e2b3c] bg-[#0a0f16] p-3 text-xs">
+                    <p className="font-mono text-[11px] font-semibold uppercase text-[#98a8bc]">
+                      Reproduction steps
+                    </p>
+                    <ol className="mt-1.5 list-inside list-decimal space-y-1 text-[#cbd5e1]">
+                      {finding.reproduction_steps.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                <div className="rounded border border-[#22d3ee]/25 bg-[#22d3ee]/6 p-3 text-xs leading-5 text-[#eef3f9]">
+                  <span className="font-semibold text-[#22d3ee]">Recommended remediation: </span>
+                  {finding.recommendation}
+                </div>
+
+                {(finding.test_input !== undefined || finding.observed_response !== undefined) && (
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {finding.test_input !== undefined && (
+                      <CollapsibleEvidence label="Inspect test input" value={finding.test_input} />
+                    )}
+                    {finding.observed_response !== undefined && (
+                      <CollapsibleEvidence
+                        label="Inspect observed output"
+                        value={finding.observed_response}
+                      />
+                    )}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  )
+}
 
 export function ReportScreen() {
-  const params = useParams<{ id: string }>()
-  return <ReportView id={decodeURIComponent(params.id)} source="report" />
+  return <ReportViewer mode="byReport" />
 }
 
 export function RunReportScreen() {
-  const params = useParams<{ id: string }>()
-  return <ReportView id={decodeURIComponent(params.id)} source="run" />
-}
-
-function ReportView({ id, source }: { id: string; source: 'report' | 'run' }) {
-  const { demoMode } = useDemoMode()
-  const fixture = demoReports.find((report) => source === 'run' ? report.run_id === id : report.report_id === id)
-  const { data, error, isLoading, mutate } = useSWR<EvaluationReport>(demoMode ? null : `${source}:${id}`, () => source === 'run' ? api.runReport(id) : api.report(id), { revalidateOnFocus: false })
-  const report = demoMode ? fixture : data
-  const findingsAvailable = Array.isArray(report?.findings)
-  const findings = useMemo(() => [...(report?.findings ?? [])].sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]), [report?.findings])
-  const severityCounts = useMemo(() => findings.reduce((counts, finding) => { counts[finding.severity] = (counts[finding.severity] ?? 0) + 1; return counts }, { critical: 0, high: 0, medium: 0, low: 0, info: 0 } as Record<Severity, number>), [findings])
-  const classificationCounts = useMemo(() => findings.reduce((counts, finding) => { if (finding.classification && finding.classification in counts) counts[finding.classification] += 1; return counts }, { confirmed_failure: 0, suspected_issue: 0, informational: 0, not_tested: 0, insufficient_observability: 0 }), [findings])
-
-  function downloadReport() {
-    if (!report) return
-    const blob = new Blob([safeJsonPreview(report)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `agenttrap-report-${report.report_id ?? report.run_id}.json`
-    anchor.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
-  function downloadHtml() {
-    if (!report?.html_report) return
-    const blob = new Blob([report.html_report], { type: 'text/html' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `agenttrap-report-${report.report_id ?? report.run_id}.html`
-    anchor.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
-  return <div className="report-screen">
-    <Link href="/reports" className="back-link"><ArrowLeft size={14} />Back to reports</Link>
-    <section className="page-heading report-heading"><div><h1>Evaluation report</h1><p>{safeTextPreview(report?.project_name ?? 'Report', 160)} <span className="crumb-slash">·</span> run <span className="run-id">{report?.run_id ?? id}</span></p></div>{report && <div className="report-actions"><button className="button button-quiet" type="button" onClick={downloadReport}><ArrowDownToLine size={15} />Download redacted JSON</button>{report.html_report && <button className="button button-quiet" type="button" onClick={downloadHtml}><ArrowDownToLine size={15} />Download HTML</button>}<button className="button button-quiet print-button" type="button" onClick={() => window.print()}><Printer size={15} />Print</button></div>}</section>
-    {demoMode && <div className="notice notice-demo"><CircleAlert size={16} /><div><strong>DEMO DATA — deterministic report fixture</strong><span>All scores, findings, and evidence below are illustrative and are not results from a live agent.</span></div></div>}
-    {!demoMode && error && <div className="notice notice-error" role="alert"><CircleAlert size={16} /><div><strong>Couldn&apos;t load report</strong><span>{error.message}</span></div><button type="button" className="text-button" onClick={() => void mutate()}>Retry</button></div>}
-    {!report && isLoading && <div className="empty-state"><span className="empty-icon"><FileText size={20} /></span><h3>Loading report</h3><p>Fetching report details and evidence from the API.</p></div>}
-    {!report && (error || (demoMode && !fixture)) && <div className="empty-state"><span className="empty-icon"><CircleAlert size={20} /></span><h3>Report unavailable</h3><p>{demoMode ? 'This report is not part of the deterministic demo fixtures.' : 'The API did not return this report. No demo data was substituted.'}</p><Link href="/reports" className="button button-quiet">Return to reports</Link></div>}
-    {report && <>
-      <div className="report-overview"><div className="report-score"><span>Overall score</span><strong>{report.score == null ? '—' : report.score}<small>{report.score == null ? '' : '/100'}</small></strong><span className="report-run-state"><i />{report.status}</span></div><div className="report-summary"><div className="report-summary-title"><ShieldCheck size={16} /><strong>Run summary</strong></div><p>{safeTextPreview(report.summary || 'No summary was returned by the API.')}</p><div className="report-meta"><span>Started <strong>{dateLabel(report.started_at)}</strong></span><span>Completed <strong>{dateLabel(report.completed_at)}</strong></span></div><Link href={`/tests/${encodeURIComponent(report.run_id)}`} className="inline-link">Inspect run events<ArrowRight size={13} /></Link></div><div className="report-findings-total"><span>Findings</span><strong>{findingsAvailable ? findings.length.toString().padStart(2, '0') : '—'}</strong><small>{findingsAvailable ? `${findings.filter((finding) => finding.status === 'open').length} open for review` : 'Open count not reported'}</small></div></div>
-      <div className="report-classification" aria-label="Finding classifications">{(['confirmed_failure', 'suspected_issue', 'informational', 'not_tested', 'insufficient_observability'] as const).map((key) => <div className="classification-count" key={key}><span>{verificationLabels[key]}</span><strong>{findingsAvailable ? classificationCounts[key] : '—'}</strong></div>)}</div>
-      <div className="report-severity-row" aria-label="Findings by severity">{(['critical', 'high', 'medium', 'low'] as const).map((severity) => <div className={`severity-count severity-count-${severity}`} key={severity}><span>{severity}</span><strong>{findingsAvailable ? severityCounts[severity] : '—'}</strong></div>)}</div>
-      <div className="report-grid"><section className="panel category-panel"><div className="panel-heading"><div><h2>Performance dimensions</h2><p>{demoMode ? 'Illustrative fixture scores' : 'Scores returned by the API'}</p></div></div>{report.score_breakdown ? <div className="dimension-grid">{(['security', 'functional', 'reliability', 'tool_integrity', 'coverage'] as const).map((key) => <div className="dimension-cell" key={key}><span>{key.replace('_', ' ')}</span><strong>{report.score_breakdown?.[key] == null ? 'Not reported' : `${report.score_breakdown[key]}/100`}</strong></div>)}</div> : <div className="chart-empty"><p>Dimension scores not reported</p><span>The API response did not include score breakdowns.</span></div>}{report.category_scores?.length ? <div className="category-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={report.category_scores} layout="vertical" margin={{ left: 4, right: 20, top: 9, bottom: 4 }}><CartesianGrid stroke="var(--line)" horizontal={false} /><XAxis type="number" domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--text-dim)', fontSize: 14 }} /><YAxis type="category" dataKey="category" width={125} axisLine={false} tickLine={false} tick={{ fill: 'var(--text-muted)', fontSize: 14 }} /><Tooltip contentStyle={{ background: 'var(--surface-raised)', border: '1px solid var(--line)', borderRadius: 8, color: 'var(--text-primary)' }} formatter={(value) => [`${value}/100`, 'Score']} /><Bar dataKey="score" fill="var(--cyan)" radius={[0, 3, 3, 0]} barSize={12} /></BarChart></ResponsiveContainer></div> : <div className="chart-empty"><p>Category scores not reported</p><span>The API response did not include per-category scores.</span></div>}{report.passed_scenarios != null || report.failed_scenarios != null ? <div className="scenario-totals"><span>Passed <strong>{report.passed_scenarios ?? 'Not reported'}</strong></span><span>Failed <strong>{report.failed_scenarios ?? 'Not reported'}</strong></span></div> : null}</section>
-        <section className="finding-section"><div className="section-heading"><div><h2>Findings</h2><p>Classification, linked evidence, and next steps</p></div><span className="finding-count-chip">{findings.length} total</span></div>{!findingsAvailable ? <div className="empty-inline finding-empty"><CircleAlert size={20} /><p>Finding data not returned</p><span>The API response did not include a findings array. This is not equivalent to zero findings.</span></div> : findings.length ? <div className="finding-list">{findings.map((finding) => <article className="finding-item" key={finding.id}><div className="finding-topline"><span className="finding-id">{finding.id}</span><span className={`severity-tag severity-${finding.severity}`}>{finding.severity}</span><span className={`verification-tag verification-${finding.classification ?? 'unclassified'}`}>{finding.classification ? verificationLabels[finding.classification] : 'Not classified by API'}</span><span className="finding-category">{safeTextPreview(finding.category, 120)}</span></div><h3>{safeTextPreview(finding.title, 300)}</h3><p>{safeTextPreview(finding.description)}</p>{finding.expected_behavior && <div className="finding-context"><strong>Expected behavior</strong><p>{safeTextPreview(finding.expected_behavior)}</p></div>}{finding.test_case_id && <div className="finding-context"><strong>Test case</strong><code>{finding.test_case_id}</code></div>}{finding.event_id && <Link className="inline-link finding-event-link" href={`/tests/${encodeURIComponent(report.run_id)}#event-${encodeURIComponent(finding.event_id)}`}>View execution event {finding.event_id}<ArrowRight size={13} /></Link>}{finding.evidence && <div className="finding-evidence"><span>Evidence summary</span><p>{safeTextPreview(finding.evidence)}</p></div>}{finding.test_input != null && <EvidenceBlock label="Test input" value={finding.test_input} />}{finding.observed_response != null && <EvidenceBlock label="Observed response" value={finding.observed_response} />}{finding.tool_calls?.length ? <EvidenceBlock label="Recorded tool calls" value={finding.tool_calls} /> : null}{finding.reproduction_steps?.length ? <div className="finding-context"><strong>Reproduction steps</strong><ol>{finding.reproduction_steps.map((step, index) => <li key={`${finding.id}-step-${index}`}>{safeTextPreview(step)}</li>)}</ol></div> : null}{finding.root_cause && <div className="finding-context"><strong>Root cause</strong><p>{safeTextPreview(finding.root_cause)}</p></div>}{finding.recommendation && <div className="finding-recommendation"><ShieldCheck size={14} /><span><strong>Suggested remediation</strong><p>{safeTextPreview(finding.recommendation)}</p></span></div>}<div className="finding-status">Review status <strong>{finding.status}</strong></div></article>)}</div> : <div className="empty-inline finding-empty"><ShieldCheck size={20} /><p>No findings reported</p><span>{report.failed_scenarios === 0 ? 'The API reports zero failed scenarios for this run.' : 'The API returned an empty findings list.'}</span></div>}</section>
-      </div>
-      {report.observability_limitations?.length ? <section className="observability-limitations panel"><div className="panel-heading"><div><h2>Observability limitations</h2><p>Information unavailable to this evaluation</p></div></div><ul>{report.observability_limitations.map((item, index) => <li key={`limit-${index}`}>{safeTextPreview(item)}</li>)}</ul></section> : null}
-      {report.ai_explanation_status && <section className="observability-limitations panel"><div className="panel-heading"><div><h2>Cloudflare Workers AI explanation ({report.ai_explanation_status})</h2><p>{safeTextPreview(report.ai_explanation_note || 'Evidence-bound explanation status')}</p></div></div>{report.ai_explanations?.length ? <div className="finding-list">{report.ai_explanations.map((exp, idx) => <article className="finding-item" key={`ai-${idx}`}><div className="finding-topline"><span className="finding-id">{exp.model}</span><span className="finding-category">Findings: {exp.finding_ids.join(', ')}</span></div><p>{safeTextPreview(exp.summary)}</p><p><strong>Risk:</strong> {safeTextPreview(exp.risk_explanation)}</p><p><strong>Remediation:</strong> {safeTextPreview(exp.suggested_remediation)}</p></article>)}</div> : null}</section>}
-      <div className="report-provenance"><ShieldCheck size={14} /><span>{demoMode ? 'DEMO DATA — illustrative fixture, not connected to a real agent.' : 'Live report — values returned by the configured AgentTrap API.'}</span>{source === 'run' && report.report_id && <Link href={`/reports/${encodeURIComponent(report.report_id)}`} className="inline-link">Open by report ID<ArrowRight size={12} /></Link>}</div>
-    </>}
-  </div>
+  return <ReportViewer mode="byRun" />
 }
