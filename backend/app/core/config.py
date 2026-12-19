@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # Optional Cloudflare integration (never required for standalone execution)
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
-    cloudflare_workers_ai_model: str = "@cf/meta/llama-3.1-8b-instruct"
+    cloudflare_workers_ai_model: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     cloudflare_service_secret: str = ""
     cloudflare_d1_bridge_url: str = ""
 

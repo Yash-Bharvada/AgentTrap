@@ -10,6 +10,7 @@ from jinja2 import Environment, select_autoescape
 
 from app.core.exceptions import NotFoundError
 from app.database.adapter import SQLAlchemyPersistenceAdapter
+from app.integrations.cloudflare_d1 import CloudflareD1SyncBridge
 from app.integrations.workers_ai import WorkersAIExplainer
 from app.models.entities import Report
 from app.scenarios.registry import ScenarioEngine
@@ -343,6 +344,9 @@ class ReportGenerator:
                 generated_at=generated_at,
             )
         )
+        bridge = CloudflareD1SyncBridge()
+        if bridge.is_enabled:
+            bridge.sync_entity("report", report_schema.model_dump(mode="json"))
         return report_schema
 
     def get_report_schema(self, report_entity: Report) -> ReportSchema:

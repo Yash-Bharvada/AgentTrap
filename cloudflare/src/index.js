@@ -5,6 +5,7 @@
  * - Public API gateway & request validation for /api/v1/*
  * - Client API key authentication & sliding-window rate limiting
  * - D1 persistence & controlled /internal/d1/sync endpoint
+ * - Workers AI evidence explanation bridge (/internal/ai/explain)
  * - Durable Object (RunCoordinatorDO) test-run coordination
  * - Authenticated forwarding to Python FastAPI execution backend
  */
@@ -124,6 +125,95 @@ async function syncProjectToD1(db, proj) {
     .run();
 }
 
+async function syncTestRunToD1(db, run) {
+  if (!db || !run || !run.id) return;
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO scoring_versions (version, name, description, weights_json, severity_penalties_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      run.scoring_version || "1.0.0",
+      `AgentTrap Deterministic Scoring v${run.scoring_version || "1.0.0"}`,
+      "Deterministic versioned scoring formula",
+      "{}",
+      "{}",
+      run.created_at
+    )
+    .run();
+
+  await db
+    .prepare(
+      `INSERT INTO test_runs (
+        id, project_id, status, integration_type, observability_level,
+        scenario_library_version, scoring_version, total_tests, completed_tests,
+        passed_tests, failed_tests, skipped_tests, errored_tests,
+        insufficient_observability_tests, include_ai_explanations,
+        scoring_result_json, metadata_json, error_message, created_at, started_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status=excluded.status,
+        completed_tests=excluded.completed_tests,
+        passed_tests=excluded.passed_tests,
+        failed_tests=excluded.failed_tests,
+        scoring_result_json=excluded.scoring_result_json,
+        completed_at=excluded.completed_at`
+    )
+    .bind(
+      run.id,
+      run.project_id,
+      run.status,
+      run.integration_type,
+      run.observability_level,
+      run.scenario_library_version,
+      run.scoring_version,
+      run.total_tests ?? 0,
+      run.completed_tests ?? 0,
+      run.passed_tests ?? 0,
+      run.failed_tests ?? 0,
+      run.skipped_tests ?? 0,
+      run.errored_tests ?? 0,
+      run.insufficient_observability_tests ?? 0,
+      run.include_ai_explanations ? 1 : 0,
+      run.scoring_result_json ? JSON.stringify(run.scoring_result_json) : null,
+      "{}",
+      run.error_message || null,
+      run.created_at,
+      run.started_at || null,
+      run.completed_at || null
+    )
+    .run();
+}
+
+async function syncReportToD1(db, rep) {
+  if (!db || !rep || !rep.report_id) return;
+  await db
+    .prepare(
+      `INSERT INTO reports (
+        id, test_run_id, project_id, scoring_version, overall_score,
+        ai_explanation_status, report_json, report_html, generated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(test_run_id) DO UPDATE SET
+        overall_score=excluded.overall_score,
+        ai_explanation_status=excluded.ai_explanation_status,
+        report_json=excluded.report_json,
+        report_html=excluded.report_html,
+        generated_at=excluded.generated_at`
+    )
+    .bind(
+      rep.report_id,
+      rep.test_run_id,
+      rep.project_id,
+      rep.scoring_version,
+      rep.overall_score ?? null,
+      rep.ai_explanation_status,
+      JSON.stringify(rep),
+      rep.html_report || "",
+      rep.generated_at
+    )
+    .run();
+}
+
 export class RunCoordinatorDO {
   constructor(state) {
     this.state = state;
@@ -165,11 +255,38 @@ export default {
       if (!env.SERVICE_SECRET || !timingSafeEqual(provided, env.SERVICE_SECRET)) {
         return jsonResponse({ error: "Unauthorized service sync", code: "unauthorized" }, 401);
       }
-      const body = await request.json();
-      if (body.entity_type === "project") {
-        await syncProjectToD1(env.DB, body.record);
+      try {
+        const body = await request.json();
+        if (body.entity_type === "project") {
+          await syncProjectToD1(env.DB, body.record);
+        } else if (body.entity_type === "test_run") {
+          await syncTestRunToD1(env.DB, body.record);
+        } else if (body.entity_type === "report") {
+          await syncReportToD1(env.DB, body.record);
+        }
+        return jsonResponse({ ok: true, entity_type: body.entity_type }, 200);
+      } catch (err) {
+        return jsonResponse({ error: String(err), code: "d1_sync_error" }, 500);
       }
-      return jsonResponse({ ok: true, entity_type: body.entity_type }, 200);
+    }
+
+    // Controlled Workers AI explanation bridge (authenticated with SERVICE_SECRET)
+    if (path === "/internal/ai/explain" && request.method === "POST") {
+      const provided = request.headers.get("X-AgentTrap-Service-Secret");
+      if (!env.SERVICE_SECRET || !timingSafeEqual(provided, env.SERVICE_SECRET)) {
+        return jsonResponse({ error: "Unauthorized AI request", code: "unauthorized" }, 401);
+      }
+      if (!env.AI) {
+        return jsonResponse({ error: "Workers AI binding is not available", code: "ai_unavailable" }, 503);
+      }
+      try {
+        const body = await request.json();
+        const model = env.WORKERS_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+        const aiResult = await env.AI.run(model, { messages: body.messages || [] });
+        return jsonResponse({ success: true, result: aiResult }, 200);
+      } catch (err) {
+        return jsonResponse({ error: String(err), code: "workers_ai_error" }, 500);
+      }
     }
 
     // Public Gateway Auth (enforced when GATEWAY_API_KEY secret is configured)

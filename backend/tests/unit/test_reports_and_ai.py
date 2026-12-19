@@ -118,7 +118,14 @@ def test_report_generation_uses_persisted_evidence_and_handles_ai_fallback(test_
         )
 
         # AI requested without credentials -> must clearly mark UNAVAILABLE_FALLBACK
-        explainer_no_creds = WorkersAIExplainer(Settings(cloudflare_account_id="", cloudflare_api_token=""))
+        explainer_no_creds = WorkersAIExplainer(
+            Settings(
+                cloudflare_account_id="",
+                cloudflare_api_token="",
+                cloudflare_d1_bridge_url="",
+                cloudflare_service_secret="",
+            )
+        )
         gen = ReportGenerator(db, ai_explainer=explainer_no_creds)
         report = gen.generate_for_run(run.id)
 
@@ -163,5 +170,18 @@ def test_report_generation_uses_persisted_evidence_and_handles_ai_fallback(test_
         assert report2.ai_explanation_status == AIExplanationStatus.GENERATED
         assert len(report2.ai_explanations) == 1
         assert report2.ai_explanations[0].finding_ids == ["find_rep_1"]
+
+        # Also test Worker AI binding bridge (/internal/ai/explain)
+        explainer_bridge = WorkersAIExplainer(
+            Settings(
+                cloudflare_d1_bridge_url="https://agenttrap-gateway.agenttrap-yash.workers.dev",
+                cloudflare_service_secret="svc_sec_123",
+            ),
+            transport=transport,
+        )
+        gen3 = ReportGenerator(db, ai_explainer=explainer_bridge)
+        report3 = gen3.generate_for_run(run.id)
+        assert report3.ai_explanation_status == AIExplanationStatus.GENERATED
+        assert report3.ai_explanations[0].finding_ids == ["find_rep_1"]
     finally:
         session.close()

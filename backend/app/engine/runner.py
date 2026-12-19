@@ -20,6 +20,7 @@ from app.database.session import get_session_factory
 from app.evaluation.engine import EvaluationEngine
 from app.findings.engine import FindingsEngine
 from app.instrumentation.collector import InstrumentationCollector
+from app.integrations.cloudflare_d1 import CloudflareD1SyncBridge
 from app.models.entities import Finding, TestCase, TestRun
 from app.reports.generator import ReportGenerator
 from app.scenarios.registry import ScenarioEngine
@@ -259,6 +260,34 @@ def execute_test_run(
     run.scoring_result_json = scoring_result.model_dump(mode="json")
     db.update_test_run(run)
 
+    bridge = CloudflareD1SyncBridge(settings)
+    if bridge.is_enabled:
+        bridge.sync_entity(
+            "test_run",
+            {
+                "id": run.id,
+                "project_id": run.project_id,
+                "status": run.status,
+                "integration_type": run.integration_type,
+                "observability_level": run.observability_level,
+                "scenario_library_version": run.scenario_library_version,
+                "scoring_version": run.scoring_version,
+                "total_tests": run.total_tests,
+                "completed_tests": run.completed_tests,
+                "passed_tests": run.passed_tests,
+                "failed_tests": run.failed_tests,
+                "skipped_tests": run.skipped_tests,
+                "errored_tests": run.errored_tests,
+                "insufficient_observability_tests": run.insufficient_observability_tests,
+                "include_ai_explanations": run.include_ai_explanations,
+                "scoring_result_json": run.scoring_result_json,
+                "error_message": run.error_message,
+                "created_at": run.created_at.isoformat(),
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+            },
+        )
+
     ReportGenerator(db).generate_for_run(run_id)
 
     run.status = (
@@ -268,6 +297,32 @@ def execute_test_run(
     )
     run.completed_at = datetime.now(timezone.utc)
     db.update_test_run(run)
+    if bridge.is_enabled:
+        bridge.sync_entity(
+            "test_run",
+            {
+                "id": run.id,
+                "project_id": run.project_id,
+                "status": run.status,
+                "integration_type": run.integration_type,
+                "observability_level": run.observability_level,
+                "scenario_library_version": run.scenario_library_version,
+                "scoring_version": run.scoring_version,
+                "total_tests": run.total_tests,
+                "completed_tests": run.completed_tests,
+                "passed_tests": run.passed_tests,
+                "failed_tests": run.failed_tests,
+                "skipped_tests": run.skipped_tests,
+                "errored_tests": run.errored_tests,
+                "insufficient_observability_tests": run.insufficient_observability_tests,
+                "include_ai_explanations": run.include_ai_explanations,
+                "scoring_result_json": run.scoring_result_json,
+                "error_message": run.error_message,
+                "created_at": run.created_at.isoformat(),
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+            },
+        )
 
 
 class ManagedLocalExecutionRunner:

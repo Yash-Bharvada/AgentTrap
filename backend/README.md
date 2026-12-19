@@ -86,7 +86,7 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`.
 - **Optional Cloudflare Workers AI Client**: Grounds explanations strictly in persisted `finding_id`s and falls back cleanly (`unavailable_fallback`) when unconfigured or unreachable.
 
 ### Deployed vs. Local Verification Status
-- **Cloudflare Worker Gateway, D1 & Durable Objects**: Provisioned and deployed to `agenttrap-gateway.agenttrap-yash.workers.dev` with D1 database `agenttrap-db` (`d8a45efb-b29e-4c48-9e9a-37ee17f8df92`, 9 tables migrated), SQLite-backed `RunCoordinatorDO`, and `AI` binding. `PYTHON_BACKEND_URL` remains set to the placeholder until the Python service is exposed/hosted at a public HTTPS URL and `SERVICE_SECRET` is configured.
+- **Cloudflare Worker Gateway, D1, Durable Objects & Workers AI**: Deployed and verified end-to-end on `https://agenttrap-gateway.agenttrap-yash.workers.dev` with D1 `agenttrap-db` (`d8a45efb-b29e-4c48-9e9a-37ee17f8df92`), `RunCoordinatorDO`, `SERVICE_SECRET` authentication, and Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) wired to the local FastAPI backend via a `cloudflared` quick tunnel. For permanent production uptime, host `backend/` on a persistent HTTPS service and update `PYTHON_BACKEND_URL` on the Worker.
 - **PostgreSQL Live Verification**: SQLAlchemy models and Alembic migrations are PostgreSQL-compatible, while local test execution in this repository verified SQLite.
 - **Framework-Specific Adapters**: Only `reference_agent`, `http` (black-box), and `instrumented_http` (via `AgentTrapSDKRecorder` telemetry JSON) exist; no LangChain/LangGraph/AutoGen native adapters are claimed.
 

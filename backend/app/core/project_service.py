@@ -7,6 +7,7 @@ from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.core.security import redact_data, validate_external_url
 from app.database.adapter import SQLAlchemyPersistenceAdapter
+from app.integrations.cloudflare_d1 import CloudflareD1SyncBridge
 from app.models.entities import Project
 from app.schemas.common import IntegrationType, ObservabilityLevel
 from app.schemas.project import (
@@ -77,7 +78,11 @@ class ProjectService:
             metadata_json=redact_data(payload.metadata),
         )
         saved = self.adapter.create_project(project)
-        return project_to_response(saved)
+        resp = project_to_response(saved)
+        bridge = CloudflareD1SyncBridge(self.settings)
+        if bridge.is_enabled:
+            bridge.sync_entity("project", resp.model_dump(mode="json"))
+        return resp
 
     def list_projects(self) -> ProjectListResponse:
         items = [project_to_response(p) for p in self.adapter.list_projects()]

@@ -10,7 +10,7 @@ enabled = true
 
 [vars]
 PYTHON_BACKEND_URL = "https://your-python-backend.example.com"
-WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 # Free-tier D1 database binding
 [[d1_databases]]

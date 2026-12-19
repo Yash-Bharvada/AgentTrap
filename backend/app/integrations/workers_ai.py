@@ -39,7 +39,14 @@ class WorkersAIExplainer:
                 "AI explanations disabled for this run; report is 100% deterministic.",
             )
 
-        if not self.settings.cloudflare_account_id or not self.settings.cloudflare_api_token:
+        has_direct_creds = bool(
+            self.settings.cloudflare_account_id and self.settings.cloudflare_api_token
+        )
+        has_worker_bridge = bool(
+            self.settings.cloudflare_d1_bridge_url.strip()
+            and self.settings.cloudflare_service_secret.strip()
+        )
+        if not has_direct_creds and not has_worker_bridge:
             return (
                 AIExplanationStatus.UNAVAILABLE_FALLBACK,
                 [],
@@ -77,20 +84,34 @@ class WorkersAIExplainer:
         )
         user_prompt = json.dumps({"recorded_findings": evidence_bundle})
 
-        url = (
-            f"https://api.cloudflare.com/client/v4/accounts/"
-            f"{self.settings.cloudflare_account_id}/ai/run/{self.settings.cloudflare_workers_ai_model}"
-        )
-        headers = {
-            "Authorization": f"Bearer {self.settings.cloudflare_api_token}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ]
-        }
+        if has_direct_creds:
+            url = (
+                f"https://api.cloudflare.com/client/v4/accounts/"
+                f"{self.settings.cloudflare_account_id}/ai/run/{self.settings.cloudflare_workers_ai_model}"
+            )
+            headers = {
+                "Authorization": f"Bearer {self.settings.cloudflare_api_token}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ]
+            }
+        else:
+            bridge = self.settings.cloudflare_d1_bridge_url.strip().rstrip("/")
+            url = f"{bridge}/internal/ai/explain"
+            headers = {
+                "X-AgentTrap-Service-Secret": self.settings.cloudflare_service_secret.strip(),
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ]
+            }
 
         try:
             client_kwargs = {"timeout": 15.0, "follow_redirects": False}
@@ -101,8 +122,19 @@ class WorkersAIExplainer:
                 resp.raise_for_status()
                 body = resp.json()
 
-            raw_text = body.get("result", {}).get("response", "")
-            parsed = json.loads(raw_text) if isinstance(raw_text, str) else raw_text
+            raw_res = body.get("result", {})
+            raw_text = raw_res.get("response", "")
+            if not raw_text and isinstance(raw_res.get("choices"), list) and raw_res["choices"]:
+                raw_text = raw_res["choices"][0].get("message", {}).get("content", "")
+            if isinstance(raw_text, str):
+                cleaned = raw_text.strip()
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.split("\n", 1)[-1]
+                    if cleaned.endswith("```"):
+                        cleaned = cleaned.rsplit("```", 1)[0]
+                parsed = json.loads(cleaned.strip())
+            else:
+                parsed = raw_text
             raw_entries = parsed.get("explanations", []) if isinstance(parsed, dict) else []
 
             entries: list[AIExplanationEntry] = []
