@@ -1,9 +1,12 @@
 """FastAPI dependencies."""
 
-from fastapi import Depends, Request
+import hmac
+
+from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.exceptions import SecurityControlError
 from app.core.project_service import ProjectService
 from app.core.security import SlidingWindowRateLimiter
 from app.database.adapter import SQLAlchemyPersistenceAdapter
@@ -30,6 +33,22 @@ def enforce_rate_limit(
     """Apply rate limit per client host for execution/connection endpoints."""
     client_host = request.client.host if request.client else "unknown"
     limiter.check(client_host)
+
+
+def verify_service_secret(
+    x_agenttrap_service_secret: str | None = Header(default=None),
+) -> None:
+    """Enforce Worker-to-Python shared secret when CLOUDFLARE_SERVICE_SECRET is set."""
+    expected = get_settings().cloudflare_service_secret.strip()
+    if not expected:
+        return
+    if not x_agenttrap_service_secret or not hmac.compare_digest(
+        x_agenttrap_service_secret, expected
+    ):
+        raise SecurityControlError(
+            "Invalid or missing Cloudflare service authentication secret",
+            code="invalid_service_secret",
+        )
 
 
 def get_persistence_adapter(db: Session = Depends(get_db)) -> SQLAlchemyPersistenceAdapter:

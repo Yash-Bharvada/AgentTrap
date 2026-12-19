@@ -1,0 +1,27 @@
+name = "agenttrap-gateway"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+PYTHON_BACKEND_URL = "https://your-python-backend.example.com"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+
+# Free-tier D1 database binding (run `wrangler d1 create agenttrap-db` and set database_id)
+[[d1_databases]]
+binding = "DB"
+database_name = "agenttrap-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Workers AI binding (pay-as-you-go free allocation; optional)
+[ai]
+binding = "AI"
+
+# SQLite-backed Durable Object for live test-run coordination (free tier compatible)
+[[durable_objects.bindings]]
+name = "RUN_COORDINATOR"
+class_name = "RunCoordinatorDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RunCoordinatorDO"]
