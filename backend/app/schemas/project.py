@@ -54,6 +54,25 @@ class ProjectCreate(BaseModel):
         return self
 
 
+class ProjectRunSummary(BaseModel):
+    """Compact test-run summary embedded in project dashboard responses."""
+
+    id: str
+    project_id: str
+    project_name: str | None = None
+    status: str
+    score: float | None = None
+    finding_count: int = 0
+    started_at: datetime
+    completed_at: datetime | None = None
+    total_scenarios: int = 0
+    completed_scenarios: int = 0
+    passed_scenarios: int = 0
+    failed_scenarios: int = 0
+    report_id: str | None = None
+    severity_counts: dict[str, int] = Field(default_factory=dict)
+
+
 class ProjectResponse(BaseModel):
     """Response payload representing a registered AgentTrap project."""
 
@@ -63,10 +82,20 @@ class ProjectResponse(BaseModel):
     integration_type: IntegrationType
     observability_level: ObservabilityLevel
     target_url: str | None = None
+    endpoint_url: str | None = None
     endpoint_authorized: bool
     authorization_note: str | None = None
     has_auth_headers: bool = False
     request_timeout_seconds: float | None = None
+    status: str = "active"
+    framework: str | None = None
+    total_runs: int = 0
+    scenarios_executed: int = 0
+    last_run: ProjectRunSummary | None = None
+    recent_runs: list[ProjectRunSummary] = Field(default_factory=list)
+    score_history: list[dict[str, Any]] = Field(default_factory=list)
+    finding_history: list[dict[str, Any]] = Field(default_factory=list)
+    observability_limitations: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime

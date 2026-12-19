@@ -14,14 +14,21 @@ const RATE_BUCKETS = new Map();
 const RATE_LIMIT_PER_MIN = 60;
 const PLACEHOLDER_BACKEND = "https://your-python-backend.example.com";
 
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "Accept, Content-Type, Authorization, X-API-Key",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+};
+
 function jsonResponse(data, status = 200) {
+  if (status === 204) {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key",
-      "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+      ...CORS_HEADERS,
     },
   });
 }
@@ -76,11 +83,14 @@ async function forwardToBackend(env, path, method, bodyText) {
       body: method === "GET" || method === "DELETE" ? undefined : bodyText,
     });
     const text = await resp.text();
+    if (resp.status === 204) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
     return new Response(text, {
       status: resp.status,
       headers: {
         "Content-Type": resp.headers.get("Content-Type") || "application/json",
-        "Access-Control-Allow-Origin": "*",
+        ...CORS_HEADERS,
       },
     });
   } catch (err) {
@@ -243,7 +253,7 @@ export class RunCoordinatorDO {
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
-      return jsonResponse({}, 204);
+      return jsonResponse(null, 204);
     }
 
     const url = new URL(request.url);

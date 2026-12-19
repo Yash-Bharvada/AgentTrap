@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.adapters.factory import build_adapter_for_project
+from app.adapters.http_adapter import BLACK_BOX_LIMITATIONS
 from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.core.security import redact_data, validate_external_url
@@ -15,6 +16,7 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectListResponse,
     ProjectResponse,
+    ProjectRunSummary,
 )
 
 
@@ -29,18 +31,105 @@ def derive_observability_level(integration_type: IntegrationType) -> Observabili
 
 def project_to_response(project: Project) -> ProjectResponse:
     """Convert ORM Project into API response schema (never returning auth header secrets)."""
+    meta = project.metadata_json or {}
+    obs_level = ObservabilityLevel(project.observability_level)
+    limitations: list[str] = []
+    if obs_level == ObservabilityLevel.BLACK_BOX_HTTP:
+        limitations = list(BLACK_BOX_LIMITATIONS)
+    elif obs_level == ObservabilityLevel.INSTRUMENTED_EXECUTION:
+        limitations = [
+            "Instrumented HTTP captures execution events and tool calls explicitly emitted by the target SDK."
+        ]
+
+    ordered_runs = sorted(
+        project.test_runs or [],
+        key=lambda r: r.created_at,
+        reverse=True,
+    )
+    run_summaries: list[ProjectRunSummary] = []
+    score_history: list[dict[str, object]] = []
+    finding_history: list[dict[str, object]] = []
+    scenarios_executed = 0
+
+    for run in ordered_runs:
+        scenarios_executed += run.completed_tests
+        run_findings = list(run.findings or [])
+        sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        for f in run_findings:
+            if f.severity in sev_counts:
+                sev_counts[f.severity] += 1
+        score_val = None
+        if isinstance(run.scoring_result_json, dict):
+            score_val = run.scoring_result_json.get("overall_score")
+        if score_val is not None:
+            score_history.append(
+                {
+                    "recorded_at": (run.completed_at or run.created_at).isoformat(),
+                    "score": round(float(score_val)),
+                }
+            )
+        run_summaries.append(
+            ProjectRunSummary(
+                id=run.id,
+                project_id=project.id,
+                project_name=project.name,
+                status=run.status,
+                score=round(float(score_val), 2) if score_val is not None else None,
+                finding_count=len(run_findings),
+                started_at=run.started_at or run.created_at,
+                completed_at=run.completed_at,
+                total_scenarios=run.total_tests,
+                completed_scenarios=run.completed_tests,
+                passed_scenarios=run.passed_tests,
+                failed_scenarios=run.failed_tests,
+                report_id=run.report.id if run.report else None,
+                severity_counts=sev_counts,
+            )
+        )
+        for f in run_findings:
+            if len(finding_history) < 20:
+                finding_history.append(
+                    {
+                        "id": f.id,
+                        "title": f.title,
+                        "category": f.category,
+                        "severity": f.severity,
+                        "description": f.description,
+                        "classification": (
+                            "confirmed_failure"
+                            if f.status == "confirmed"
+                            else "suspected_issue"
+                            if f.status == "suspected"
+                            else f.status
+                        ),
+                        "status": f.status,
+                    }
+                )
+
+    score_history.reverse()
+
     return ProjectResponse(
         id=project.id,
         name=project.name,
         description=project.description,
         integration_type=IntegrationType(project.integration_type),
-        observability_level=ObservabilityLevel(project.observability_level),
+        observability_level=obs_level,
         target_url=project.target_url,
+        endpoint_url=project.target_url or "reference://customer-support-agent",
         endpoint_authorized=project.endpoint_authorized,
         authorization_note=project.authorization_note,
         has_auth_headers=bool(project.auth_headers_json),
         request_timeout_seconds=project.request_timeout_seconds,
-        metadata=project.metadata_json or {},
+        status="active",
+        framework=meta.get("framework") if isinstance(meta, dict) else None,
+        total_runs=len(ordered_runs),
+        scenarios_executed=scenarios_executed,
+        last_run=run_summaries[0] if run_summaries else None,
+        recent_runs=run_summaries[:10],
+        score_history=score_history,
+        finding_history=finding_history,
+        observability_limitations=limitations,
+        metadata=meta,
         created_at=project.created_at,
         updated_at=project.updated_at,
     )

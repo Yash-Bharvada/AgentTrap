@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
 
+    # API / CORS
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
     # Database
     database_url: str = "sqlite:///./agenttrap.db"
 
@@ -61,6 +64,13 @@ class Settings(BaseSettings):
             for h in self.allowed_target_hosts.split(",")
             if h.strip()
         ]
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """Parse comma-separated CORS origins."""
+        if not self.cors_origins.strip():
+            return []
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 @lru_cache
