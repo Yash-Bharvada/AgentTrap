@@ -12,15 +12,20 @@ from app.core.exceptions import AgentTrapError
 from app.core.security import safe_error_message
 from app.database.base import Base
 from app.database.session import get_engine
+from app.engine.runner import get_execution_runner
 from app.models import entities  # noqa: F401
 from app.schemas.common import ErrorResponse
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Ensure local schema exists on startup when running standalone."""
+    """Ensure local schema exists and recover queued runs on startup."""
     Base.metadata.create_all(bind=get_engine())
+    runner = get_execution_runner()
+    if get_settings().execution_mode == "local_queue":
+        runner.recover_queued_runs()
     yield
+    runner.shutdown(wait=True)
 
 
 def create_app() -> FastAPI:

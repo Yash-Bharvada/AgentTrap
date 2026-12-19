@@ -8,6 +8,7 @@ from app.core.project_service import ProjectService
 from app.core.security import SlidingWindowRateLimiter
 from app.database.adapter import SQLAlchemyPersistenceAdapter
 from app.database.session import get_db
+from app.engine.service import TestRunService
 
 _rate_limiter: SlidingWindowRateLimiter | None = None
 
@@ -41,3 +42,10 @@ def get_project_service(
 ) -> ProjectService:
     """Provide ProjectService for route handlers."""
     return ProjectService(adapter)
+
+
+def get_test_run_service(
+    adapter: SQLAlchemyPersistenceAdapter = Depends(get_persistence_adapter),
+) -> TestRunService:
+    """Provide TestRunService for route handlers."""
+    return TestRunService(adapter)

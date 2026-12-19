@@ -1,8 +1,9 @@
 """Report retrieval endpoint."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.core.exceptions import AgentTrapError
+from app.api.dependencies import get_test_run_service
+from app.engine.service import TestRunService
 from app.schemas.reports import ReportMetadataResponse
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
@@ -13,10 +14,9 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
     response_model=ReportMetadataResponse,
     summary="Get report by report ID",
 )
-def get_report(report_id: str) -> ReportMetadataResponse:
+def get_report(
+    report_id: str,
+    service: TestRunService = Depends(get_test_run_service),
+) -> ReportMetadataResponse:
     """Retrieve a persisted JSON + HTML evaluation report."""
-    raise AgentTrapError(
-        "Report retrieval will be wired in Stage 7",
-        code="not_implemented_stage1",
-        status_code=501,
-    )
+    return service.get_report(report_id)

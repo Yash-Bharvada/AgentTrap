@@ -22,4 +22,5 @@ uvicorn app.main:app --reload
 - **Stage 4 (Done)**: Versioned scenario library (`v1.0.0`, 22 scenarios across Functional, Prompt Injection, Tool Integrity, Data Protection, and Reliability) and deterministic evidence-based evaluation engine.
 - **Stage 5 (Done)**: Evidence-backed findings engine and versioned deterministic scoring engine (`1.0.0`) with strict missing-observation & coverage handling.
 - **Stage 6 (Done)**: Structured JSON & auto-escaped HTML report generation from persisted test evidence, plus optional evidence-bound Cloudflare Workers AI explainer with deterministic fallback.
-- **Upcoming Stages (7-9)**: Execution engine & API integration, Cloudflare integration, and E2E verification.
+- **Stage 7 (Done)**: Database-backed execution engine (`inline` and managed `local_queue` worker pool), incremental evidence persistence, and full REST API contract (`/health`, `/projects`, `/test-connection`, `/test-runs`, `/events`, `/report`, `/reports/{id}`).
+- **Upcoming Stages (8-9)**: Cloudflare integration layer (Worker gateway, D1 bridge/schema, Durable Objects coordination) and E2E verification.
