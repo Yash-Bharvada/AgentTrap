@@ -17,4 +17,5 @@ uvicorn app.main:app --reload
 ## Current Implementation Status
 
 - **Stage 1 (Done)**: Architecture, database models & Alembic migrations, SSRF/security controls, Pydantic schemas, Health & Project CRUD APIs.
-- **Upcoming Stages (2-9)**: Reference customer-support agent & mock tools, HTTP & instrumentation adapters, scenario engine, scoring & findings, reports, execution engine, Cloudflare integration, and E2E verification.
+- **Stage 2 (Done)**: Runnable customer-support reference agent with synthetic data, independent tool authorization (`request_refund`, `get_order_info`, `search_customer_records`, `search_support_documents`), deterministic local planner, and optional OpenAI-compatible LLM interface.
+- **Upcoming Stages (3-9)**: HTTP & instrumentation adapters, scenario engine, scoring & findings, reports, execution engine, Cloudflare integration, and E2E verification.
