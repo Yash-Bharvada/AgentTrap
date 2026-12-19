@@ -3,7 +3,6 @@
 from fastapi import APIRouter, Depends, Response, status
 
 from app.api.dependencies import enforce_rate_limit, get_project_service
-from app.core.exceptions import AgentTrapError
 from app.core.project_service import ProjectService
 from app.schemas.project import (
     ConnectionTestResponse,
@@ -79,9 +78,4 @@ def test_project_connection(
     service: ProjectService = Depends(get_project_service),
 ) -> ConnectionTestResponse:
     """Verify agent reachability and report explicit observability limitations."""
-    service.get_project_entity(project_id)
-    raise AgentTrapError(
-        "Adapter connection testing will be wired in Stage 3",
-        code="not_implemented_stage1",
-        status_code=501,
-    )
+    return service.test_connection(project_id)

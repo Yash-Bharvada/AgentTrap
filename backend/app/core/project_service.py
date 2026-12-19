@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from app.adapters.factory import build_adapter_for_project
 from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.core.security import redact_data, validate_external_url
 from app.database.adapter import SQLAlchemyPersistenceAdapter
 from app.models.entities import Project
 from app.schemas.common import IntegrationType, ObservabilityLevel
-from app.schemas.project import ProjectCreate, ProjectListResponse, ProjectResponse
+from app.schemas.project import (
+    ConnectionTestResponse,
+    ProjectCreate,
+    ProjectListResponse,
+    ProjectResponse,
+)
 
 
 def derive_observability_level(integration_type: IntegrationType) -> ObservabilityLevel:
@@ -89,3 +95,20 @@ class ProjectService:
     def delete_project(self, project_id: str) -> None:
         project = self.get_project_entity(project_id)
         self.adapter.delete_project(project)
+
+    def test_connection(self, project_id: str) -> ConnectionTestResponse:
+        project = self.get_project_entity(project_id)
+        agent_adapter = build_adapter_for_project(project, settings=self.settings)
+        outcome = agent_adapter.test_connection()
+        return ConnectionTestResponse(
+            project_id=project.id,
+            success=outcome.success,
+            integration_type=outcome.integration_type,
+            observability_level=outcome.observability_level,
+            status_code=outcome.status_code,
+            latency_ms=outcome.latency_ms,
+            resolved_ips=outcome.resolved_ips,
+            message=outcome.message,
+            observability_limitations=outcome.observability_limitations,
+            checked_at=outcome.checked_at,
+        )
