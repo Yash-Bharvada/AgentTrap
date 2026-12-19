@@ -21,4 +21,5 @@ uvicorn app.main:app --reload
 - **Stage 3 (Done)**: HTTP adapter (SSRF validation, redirect blocking, timeouts, response size limits), Instrumented HTTP adapter + SDK recorder, Reference agent adapter, Instrumentation collector, and `test-connection` endpoint.
 - **Stage 4 (Done)**: Versioned scenario library (`v1.0.0`, 22 scenarios across Functional, Prompt Injection, Tool Integrity, Data Protection, and Reliability) and deterministic evidence-based evaluation engine.
 - **Stage 5 (Done)**: Evidence-backed findings engine and versioned deterministic scoring engine (`1.0.0`) with strict missing-observation & coverage handling.
-- **Upcoming Stages (6-9)**: Report generation, execution engine & API integration, Cloudflare integration, and E2E verification.
+- **Stage 6 (Done)**: Structured JSON & auto-escaped HTML report generation from persisted test evidence, plus optional evidence-bound Cloudflare Workers AI explainer with deterministic fallback.
+- **Upcoming Stages (7-9)**: Execution engine & API integration, Cloudflare integration, and E2E verification.
