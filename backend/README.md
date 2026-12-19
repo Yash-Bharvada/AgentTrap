@@ -85,8 +85,8 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`.
 - **Deterministic Scoring (`1.0.0`) & Evidence-Backed Reports**: Reproducible category/domain/overall scores with severity penalties and coverage tracking; JSON and auto-escaped HTML reports generated strictly from stored DB evidence.
 - **Optional Cloudflare Workers AI Client**: Grounds explanations strictly in persisted `finding_id`s and falls back cleanly (`unavailable_fallback`) when unconfigured or unreachable.
 
-### Not Yet Deployed / External Dependencies
-- **Cloudflare Worker Gateway, D1 & Durable Objects**: Implemented in `cloudflare/` (`src/index.js`, `wrangler.toml`, `migrations/0001_d1_schema.sql`) and syntax-checked locally, but **not yet deployed** to a live Cloudflare account. Deploy with `wrangler` to verify live Worker/D1/Workers AI bindings.
+### Deployed vs. Local Verification Status
+- **Cloudflare Worker Gateway, D1 & Durable Objects**: Provisioned and deployed to `agenttrap-gateway.agenttrap-yash.workers.dev` with D1 database `agenttrap-db` (`d8a45efb-b29e-4c48-9e9a-37ee17f8df92`, 9 tables migrated), SQLite-backed `RunCoordinatorDO`, and `AI` binding. `PYTHON_BACKEND_URL` remains set to the placeholder until the Python service is exposed/hosted at a public HTTPS URL and `SERVICE_SECRET` is configured.
 - **PostgreSQL Live Verification**: SQLAlchemy models and Alembic migrations are PostgreSQL-compatible, while local test execution in this repository verified SQLite.
 - **Framework-Specific Adapters**: Only `reference_agent`, `http` (black-box), and `instrumented_http` (via `AgentTrapSDKRecorder` telemetry JSON) exist; no LangChain/LangGraph/AutoGen native adapters are claimed.
 

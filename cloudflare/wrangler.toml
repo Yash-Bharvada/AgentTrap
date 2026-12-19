@@ -1,19 +1,25 @@
 name = "agenttrap-gateway"
 main = "src/index.js"
-compatibility_date = "2025-12-01"
+compatibility_date = "2026-12-19"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [vars]
 PYTHON_BACKEND_URL = "https://your-python-backend.example.com"
 WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
 
-# Free-tier D1 database binding (run `wrangler d1 create agenttrap-db` and set database_id)
+# Free-tier D1 database binding
 [[d1_databases]]
 binding = "DB"
 database_name = "agenttrap-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "d8a45efb-b29e-4c48-9e9a-37ee17f8df92"
 migrations_dir = "migrations"
 
-# Workers AI binding (pay-as-you-go free allocation; optional)
+# Workers AI binding (optional evidence-based explanations)
 [ai]
 binding = "AI"
 

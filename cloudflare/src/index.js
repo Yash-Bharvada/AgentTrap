@@ -11,6 +11,7 @@
 
 const RATE_BUCKETS = new Map();
 const RATE_LIMIT_PER_MIN = 60;
+const PLACEHOLDER_BACKEND = "https://your-python-backend.example.com";
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -45,11 +46,19 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+function isBackendConfigured(env) {
+  const baseUrl = (env.PYTHON_BACKEND_URL || "").trim().replace(/\/+$/, "");
+  return Boolean(baseUrl && baseUrl !== PLACEHOLDER_BACKEND);
+}
+
 async function forwardToBackend(env, path, method, bodyText) {
-  const baseUrl = (env.PYTHON_BACKEND_URL || "").replace(/\/+$/, "");
-  if (!baseUrl) {
+  const baseUrl = (env.PYTHON_BACKEND_URL || "").trim().replace(/\/+$/, "");
+  if (!isBackendConfigured(env)) {
     return jsonResponse(
-      { error: "PYTHON_BACKEND_URL is not configured", code: "backend_unconfigured" },
+      {
+        error: "PYTHON_BACKEND_URL is not configured with a live Python backend URL yet",
+        code: "backend_unconfigured",
+      },
       502
     );
   }
@@ -59,20 +68,29 @@ async function forwardToBackend(env, path, method, bodyText) {
     headers["X-AgentTrap-Service-Secret"] = env.SERVICE_SECRET;
   }
 
-  const resp = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers,
-    body: method === "GET" || method === "DELETE" ? undefined : bodyText,
-  });
-
-  const text = await resp.text();
-  return new Response(text, {
-    status: resp.status,
-    headers: {
-      "Content-Type": resp.headers.get("Content-Type") || "application/json",
-      "Access-Control-Allow-Origin": "*",
-    },
-  });
+  try {
+    const resp = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: method === "GET" || method === "DELETE" ? undefined : bodyText,
+    });
+    const text = await resp.text();
+    return new Response(text, {
+      status: resp.status,
+      headers: {
+        "Content-Type": resp.headers.get("Content-Type") || "application/json",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  } catch (err) {
+    console.log(
+      JSON.stringify({ level: "error", event: "backend_forward_failed", path, message: String(err) })
+    );
+    return jsonResponse(
+      { error: "Python backend unreachable from Worker gateway", code: "backend_unreachable" },
+      502
+    );
+  }
 }
 
 async function syncProjectToD1(db, proj) {
@@ -167,7 +185,7 @@ export default {
       return jsonResponse({ error: "Rate limit exceeded", code: "rate_limit_exceeded" }, 429);
     }
 
-    // Health checks both Worker D1 and Python backend
+    // Health checks Worker D1 + optional Python backend
     if (path === "/api/v1/health" && request.method === "GET") {
       let d1Status = "not_bound";
       if (env.DB) {
@@ -178,6 +196,23 @@ export default {
           d1Status = "error";
         }
       }
+
+      if (!isBackendConfigured(env)) {
+        return jsonResponse(
+          {
+            status: d1Status === "connected" ? "ok" : "degraded",
+            service: "AgentTrap",
+            gateway: "cloudflare_worker",
+            d1_status: d1Status,
+            backend_status: "unconfigured",
+            workers_ai_bound: Boolean(env.AI),
+            durable_objects_bound: Boolean(env.RUN_COORDINATOR),
+            timestamp: new Date().toISOString(),
+          },
+          200
+        );
+      }
+
       const backendResp = await forwardToBackend(env, path, "GET");
       const backendData = await backendResp.json().catch(() => ({}));
       return jsonResponse(
@@ -185,14 +220,32 @@ export default {
           ...backendData,
           gateway: "cloudflare_worker",
           d1_status: d1Status,
+          backend_status: backendResp.ok ? "connected" : "unreachable",
+          workers_ai_bound: Boolean(env.AI),
+          durable_objects_bound: Boolean(env.RUN_COORDINATOR),
         },
-        backendResp.status
+        backendResp.ok ? backendResp.status : 200
       );
     }
 
     // Exact frontend API contract routing
     const bodyText =
       request.method === "GET" || request.method === "DELETE" ? undefined : await request.text();
+
+    if (path === "/api/v1/projects" && request.method === "GET" && !isBackendConfigured(env) && env.DB) {
+      const { results } = await env.DB.prepare(
+        "SELECT id, name, description, integration_type, observability_level, target_url, endpoint_authorized, authorization_note, request_timeout_seconds, metadata_json, created_at, updated_at FROM projects ORDER BY created_at DESC"
+      ).all();
+      return jsonResponse({
+        projects: (results || []).map((row) => ({
+          ...row,
+          endpoint_authorized: Boolean(row.endpoint_authorized),
+          has_auth_headers: false,
+          metadata: JSON.parse(row.metadata_json || "{}"),
+        })),
+        total: (results || []).length,
+      });
+    }
 
     if (path === "/api/v1/projects" && request.method === "POST") {
       const resp = await forwardToBackend(env, path, "POST", bodyText);
@@ -213,7 +266,11 @@ export default {
           const stub = env.RUN_COORDINATOR.get(doId);
           await stub.fetch("https://coordinator/register", {
             method: "POST",
-            body: JSON.stringify({ run_id: created.run_id, project_id: testRunMatch[1], status: created.status }),
+            body: JSON.stringify({
+              run_id: created.run_id,
+              project_id: testRunMatch[1],
+              status: created.status,
+            }),
           });
         }
       }
